@@ -404,17 +404,6 @@ impl std::fmt::Display for LoadProblem {
     }
 }
 
-/// Turn the result of reading `clients.json` into a store. `Ok(None)`: there
-/// is no file (first launch). Anything else that fails is a problem the
-/// caller must surface; it never becomes an empty profile list on its own.
-pub fn classify_read(read: std::io::Result<Vec<u8>>) -> Result<Option<Store>, LoadProblem> {
-    match read {
-        Ok(data) => decode_store(&data).map(Some),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(LoadProblem::Unreadable(e.to_string())),
-    }
-}
-
 pub fn decode_store(data: &[u8]) -> Result<Store, LoadProblem> {
     if let Ok(v) = serde_json::from_slice::<serde_json::Value>(data)
         && let Some(version) = v.get("version").and_then(|x| x.as_u64())
@@ -1656,15 +1645,18 @@ mod tests {
 
     #[test]
     fn unreadable_or_damaged_profiles_are_problems_not_empty_lists() {
+        // Without a SQLite store to fall back on (the first 2.7 run, or the
+        // store switched off), launch behaves exactly as 2.6.0 did.
+        use crate::db::{Launch, choose};
         use std::io::{Error, ErrorKind};
-        assert!(matches!(classify_read(Err(Error::from(ErrorKind::NotFound))), Ok(None)));
-        assert!(matches!(classify_read(Err(Error::from(ErrorKind::PermissionDenied))), Err(LoadProblem::Unreadable(_))));
-        assert!(matches!(classify_read(Err(Error::other("I/O error"))), Err(LoadProblem::Unreadable(_))));
-        assert!(matches!(classify_read(Ok(b"{\"version\":4,\"clients\":[".to_vec())), Err(LoadProblem::Corrupt(_))), "truncated / partial write");
-        assert!(matches!(classify_read(Ok(Vec::new())), Err(LoadProblem::Corrupt(_))), "empty file");
-        assert!(matches!(classify_read(Ok(b"{\"version\":4,\"clients\":7}".to_vec())), Err(LoadProblem::Corrupt(_))), "schema error");
-        assert_eq!(classify_read(Ok(b"{\"version\":9,\"clients\":[]}".to_vec())).err(), Some(LoadProblem::FutureVersion(9)));
-        assert!(matches!(classify_read(Ok(SWIFT_SAMPLE.as_bytes().to_vec())), Ok(Some(_))));
+        assert!(matches!(choose(Err(Error::from(ErrorKind::NotFound)), None), Launch::Fresh));
+        assert!(matches!(choose(Err(Error::from(ErrorKind::PermissionDenied)), None), Launch::Problem(LoadProblem::Unreadable(_))));
+        assert!(matches!(choose(Err(Error::other("I/O error")), None), Launch::Problem(LoadProblem::Unreadable(_))));
+        assert!(matches!(choose(Ok(b"{\"version\":4,\"clients\":[".to_vec()), None), Launch::Problem(LoadProblem::Corrupt(_))), "truncated / partial write");
+        assert!(matches!(choose(Ok(Vec::new()), None), Launch::Problem(LoadProblem::Corrupt(_))), "empty file");
+        assert!(matches!(choose(Ok(b"{\"version\":4,\"clients\":7}".to_vec()), None), Launch::Problem(LoadProblem::Corrupt(_))), "schema error");
+        assert!(matches!(choose(Ok(b"{\"version\":9,\"clients\":[]}".to_vec()), None), Launch::Problem(LoadProblem::FutureVersion(9))));
+        assert!(matches!(choose(Ok(SWIFT_SAMPLE.as_bytes().to_vec()), None), Launch::File(_)));
     }
 
     #[test]

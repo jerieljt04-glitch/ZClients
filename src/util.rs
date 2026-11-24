@@ -167,9 +167,16 @@ pub fn pdf_previews_dir() -> PathBuf {
 }
 
 enum Write {
-    File { path: PathBuf, data: Vec<u8>, mode: u32 },
+    File {
+        path: PathBuf,
+        data: Vec<u8>,
+        mode: u32,
+    },
     Remove(PathBuf),
     Flush(std::sync::mpsc::Sender<()>),
+    /// Work that must happen in order with the writes (a settings save:
+    /// settings.json, then the SQLite store).
+    Run(Box<dyn FnOnce() + Send>),
 }
 
 /// One background thread does the app's routine disk writes (tab places,
@@ -196,6 +203,7 @@ fn writer() -> &'static std::sync::Mutex<std::sync::mpsc::Sender<Write>> {
                         Write::Flush(done) => {
                             let _ = done.send(());
                         }
+                        Write::Run(work) => work(),
                     }
                 }
             })
@@ -206,6 +214,11 @@ fn writer() -> &'static std::sync::Mutex<std::sync::mpsc::Sender<Write>> {
 
 pub fn write_soon(path: PathBuf, data: Vec<u8>, mode: u32) {
     let _ = writer().lock().unwrap_or_else(|e| e.into_inner()).send(Write::File { path, data, mode });
+}
+
+/// Run `work` on the writer thread, after every write queued before it.
+pub fn run_soon(work: impl FnOnce() + Send + 'static) {
+    let _ = writer().lock().unwrap_or_else(|e| e.into_inner()).send(Write::Run(Box::new(work)));
 }
 
 pub fn remove_soon(path: PathBuf) {

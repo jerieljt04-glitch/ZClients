@@ -1,5 +1,35 @@
 # Data migration and rollback
 
+## 2.6.0 → 2.7.0
+
+2.7.0 adds a SQLite store, `zclients.sqlite3` (0600, WAL mode), next to the
+JSON files. Format 1 = `db/migrations/0001_init.sql`; `PRAGMA user_version`
+records how many migrations have run.
+
+| Data | 2.7.0 change | Automatic? | Readable by 2.6.0 afterwards? |
+|---|---|---|---|
+| `clients.json` | Imported into the store on the first 2.7.0 launch. Kept as a **mirror**: every save writes the file first, then the store together with the exact bytes it mirrored. Format unchanged (version 4). | Yes | **Yes**, it is the same file 2.6.0 writes. |
+| `settings.json` | Same: imported, then mirrored (`settings`, `site_permissions`, `zoom_levels`). | Yes | **Yes** |
+| `zclients.sqlite3` | New: `profiles`, `tabs`, `settings`, `site_permissions`, `zoom_levels`, `meta`, and (empty until the 3.0 chrome) `bookmarks`, `recent_files`, `profile_domain_rules`. | Yes | Ignored by 2.6.0 |
+| Vault, session backups, `TabState/`, previews, `cleanup.json`, WebKit stores | Unchanged, not touched | — | Yes |
+
+Which source wins at launch (`db::choose`, unit-tested):
+
+* `clients.json` is exactly what the store last mirrored → the store.
+* `clients.json` differs but is valid → an older ZClients changed it (rolled
+  back, then forward again): **the file wins** and is imported again, so
+  nothing 2.6.0 saved in between is lost.
+* `clients.json` missing, damaged or unreadable → the store; a damaged file is
+  kept aside (`clients.json.damaged-<time>`) and the file is written again.
+  Before 2.7.0 this case needed the recovery dialog.
+* `clients.json` written by a newer ZClients → the recovery dialog, as before.
+* No store yet, or the store cannot be opened (or a newer ZClients made it) →
+  exactly 2.6.0's behaviour; the store is off for that run and untouched.
+
+Rollback to 2.6.0: quit ZClients, `git checkout v2.6.0 && ./build.sh`. Profiles,
+tabs, settings and sign-ins carry over. Rolling forward again imports whatever
+2.6.0 changed.
+
 ## 2.0.0 → 2.1.0
 
 No data format change. Behaviour: the Google Search workspace now opens

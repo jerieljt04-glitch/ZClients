@@ -81,6 +81,7 @@ Run the test app with its own home so nothing real is touched:
 | `app.rs` | The hub: profile store, saving, every user command |
 | `model.rs` | Clients, tabs, sorting, each client's data centre; reads/writes the Swift-compatible `clients.json` |
 | `policy.rs` | Which URLs load (the Google Search workspace: Google Search and Zoho in place, Meet to a client, nothing else — `search_route`); one `decide(Capability, Request)` for camera, mic, screen, autofill, bridge, downloads, file chooser, deep links, popups — by exact origin; per-data-centre host lists; SSO identity-provider steps |
+| `db.rs` | The SQLite store (`db/migrations/*.sql`): profiles, tabs, settings, bookmarks, recent files, per-profile domain rules; which source wins at launch (`choose`) |
 | `settings.rs` | settings.json: per-site download permission, zoom, keyboard choices, appearance (light/dark/system), developer mode |
 | `preview.rs` | File previews (PDF, pictures, video, audio): kind from the bytes, name must match, size, no links; private per-preview folders |
 | `cleanup.rs` | Profile deletion as a persisted, verified, retryable job |
@@ -100,8 +101,10 @@ Run the test app with its own home so nothing real is touched:
 
 ## Data
 
-`~/Library/Application Support/ZPortSwift/` — `clients.json` (+ `.bak`),
-`settings.json`, `cleanup.json`, `TabState/`, `Vault/` (sealed),
+`~/Library/Application Support/ZPortSwift/` — `zclients.sqlite3` (profiles,
+tabs, settings, bookmarks, recent files; since 2.7.0), `clients.json` (+ `.bak`)
+and `settings.json` (kept as mirrors of the store so older versions still open
+the data), `cleanup.json`, `TabState/`, `Vault/` (sealed),
 `PDF Previews/` (one private folder per preview). Per-profile WebKit stores live in
 `~/Library/WebKit/com.zport.swift/WebsiteDataStore/<client UUID>`.
 

@@ -59,30 +59,73 @@ pub fn load() {
 }
 
 fn load_store() {
+    use crate::db::{FileState, Launch};
     let path = save_path();
-    let store = match crate::model::classify_read(std::fs::read(&path)) {
-        Ok(Some(s)) => {
-            // The last file that loaded cleanly, for Restore: written in the
-            // background, and only when it differs from the current copy.
-            if let Ok(data) = std::fs::read(&path)
-                && std::fs::read(backup_path()).ok().as_deref() != Some(data.as_slice())
-            {
-                util::write_soon(backup_path(), data, 0o600);
+    let file = std::fs::read(&path);
+    // The last file that loaded cleanly, for Restore: written in the
+    // background, and only when it differs from the current copy.
+    let keep_backup = |data: &[u8]| {
+        if std::fs::read(backup_path()).ok().as_deref() != Some(data) {
+            util::write_soon(backup_path(), data.to_vec(), 0o600);
+        }
+    };
+    let good_file = file.as_ref().ok().cloned();
+    let stored = crate::db::with(|c| crate::db::load_store(c)).flatten();
+    // Save once loaded: the first 2.7 run imports clients.json into the
+    // store; a missing or damaged file is written again from the store.
+    let mut save_after = false;
+    let store = match crate::db::choose(file, stored) {
+        Launch::Db { store, file: FileState::Current } => {
+            if let Some(data) = &good_file {
+                keep_backup(data);
             }
+            store
+        }
+        Launch::Db { store, file: FileState::Missing } => {
+            util::log("clients.json was missing; written again from the SQLite store");
+            save_after = true;
+            store
+        }
+        Launch::Db { store, file: FileState::Unusable } => {
+            match set_aside(&path) {
+                Ok(()) => save_after = true,
+                Err(e) => {
+                    util::log(format!("could not keep the unusable clients.json aside ({e}); staying read-only"));
+                    READ_ONLY.set(true);
+                }
+            }
+            store
+        }
+        Launch::File(s) => {
+            if let Some(data) = &good_file {
+                keep_backup(data);
+            }
+            save_after = true;
             s
         }
-        Ok(None) => {
+        Launch::Fresh => {
             let mut s = Store::default();
             s.repair();
             s
         }
-        Err(problem) => recover(&problem),
+        Launch::Problem(problem) => recover(&problem),
     };
     let keep: Vec<Uuid> = store.clients.iter().flat_map(|c| c.tabs.iter().map(|t| t.id)).collect();
     if !READ_ONLY.get() {
         tabstate::prune(&keep);
     }
     STORE.with_borrow_mut(|s| *s = store);
+    if save_after {
+        save_now(false);
+    }
+}
+
+/// Keep an unusable clients.json next to where it was, renamed
+/// `clients.json.damaged-<time>`, so nothing is ever lost.
+fn set_aside(path: &std::path::Path) -> std::io::Result<()> {
+    let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+    let to = path.with_extension(format!("json.damaged-{stamp}"));
+    std::fs::rename(path, &to).or_else(|_| std::fs::copy(path, &to).map(|_| ()))
 }
 
 fn recover(problem: &crate::model::LoadProblem) -> Store {
@@ -103,11 +146,7 @@ fn recover(problem: &crate::model::LoadProblem) -> Store {
         None,
     );
     let pick = buttons.get(choice).copied().unwrap_or("Quit");
-    let aside = |path: &std::path::Path| {
-        let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
-        let to = path.with_extension(format!("json.damaged-{stamp}"));
-        std::fs::rename(path, &to).or_else(|_| std::fs::copy(path, &to).map(|_| ()))
-    };
+    let aside = set_aside;
     match (pick, backup) {
         ("Restore Last Good Copy", Some(store)) => {
             if save_path().exists() && aside(&save_path()).is_err() {
@@ -172,15 +211,21 @@ pub fn save_now(sync: bool) {
     if READ_ONLY.get() {
         return;
     }
-    let data = store(|s| s.to_json());
+    let (data, snapshot) = store(|s| (s.to_json(), crate::db::StoreSnapshot::of(s)));
     let generation = GENERATION.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
     let write = move || {
         let mut written = WRITTEN.lock().unwrap_or_else(|e| e.into_inner());
         if generation <= *written {
             return;
         }
+        // clients.json first, then the store with the bytes it mirrors. If
+        // the store write fails, the file differs from its mirror and the
+        // next launch imports the file: the newest save always wins.
         match util::write_atomic(&save_path(), &data, 0o600) {
-            Ok(()) => *written = generation,
+            Ok(()) => {
+                *written = generation;
+                crate::db::with(|c| crate::db::save_store(c, &snapshot, &data));
+            }
             Err(e) => util::log(format!("could not save profiles: {e}")),
         }
     };

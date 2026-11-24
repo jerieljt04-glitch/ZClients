@@ -82,18 +82,54 @@ fn path() -> std::path::PathBuf {
     util::support_dir().join("settings.json")
 }
 
-/// Unreadable settings fall back to the defaults but the file is kept
-/// aside, never silently overwritten.
+/// settings.json mirrors the SQLite store (see `db.rs`): the store is used
+/// while the file is exactly what it last wrote; a file an older ZClients
+/// changed wins and is imported again. Unreadable settings are kept aside,
+/// never silently overwritten, and the store (or the defaults) take over.
 fn load() -> Settings {
-    match std::fs::read(path()) {
-        Ok(data) => serde_json::from_slice(&data).unwrap_or_else(|e| {
-            let aside = path().with_extension(format!("unreadable-{}.json", std::process::id()));
-            let _ = std::fs::rename(path(), &aside);
-            util::log(format!("settings unreadable ({e}); kept aside"));
-            Settings::default()
-        }),
-        Err(_) => Settings::default(),
+    let stored = crate::db::with(|c| crate::db::load_settings(c)).flatten();
+    match (std::fs::read(path()), stored) {
+        (Ok(data), Some((s, mirror))) if data == mirror => s,
+        (Ok(data), stored) => match serde_json::from_slice::<Settings>(&data) {
+            Ok(s) => {
+                save_to_store(&s, data);
+                s
+            }
+            Err(e) => {
+                let aside = path().with_extension(format!("unreadable-{}.json", std::process::id()));
+                let _ = std::fs::rename(path(), &aside);
+                util::log(format!("settings unreadable ({e}); kept aside"));
+                let s = stored.map(|(s, _)| s).unwrap_or_default();
+                save(&s);
+                s
+            }
+        },
+        (Err(_), Some((s, _))) => {
+            save(&s);
+            s
+        }
+        (Err(_), None) => Settings::default(),
     }
+}
+
+/// Write settings.json, then the store (in order, on the writer thread).
+fn save(s: &Settings) {
+    let data = serde_json::to_vec_pretty(s).unwrap_or_default();
+    let s = s.clone();
+    util::run_soon(move || match util::write_atomic(&path(), &data, 0o600) {
+        Ok(()) => {
+            crate::db::with(|c| crate::db::save_settings(c, &s, &data));
+        }
+        Err(e) => util::log(format!("could not write settings: {e}")),
+    });
+}
+
+/// Import settings the file already holds into the store.
+fn save_to_store(s: &Settings, data: Vec<u8>) {
+    let s = s.clone();
+    util::run_soon(move || {
+        crate::db::with(|c| crate::db::save_settings(c, &s, &data));
+    });
 }
 
 pub fn get<R>(f: impl FnOnce(&Settings) -> R) -> R {
@@ -101,12 +137,12 @@ pub fn get<R>(f: impl FnOnce(&Settings) -> R) -> R {
 }
 
 pub fn update(f: impl FnOnce(&mut Settings)) {
-    let data = SETTINGS.with_borrow_mut(|s| {
+    let snapshot = SETTINGS.with_borrow_mut(|s| {
         let s = s.get_or_insert_with(load);
         f(s);
-        serde_json::to_vec_pretty(s).unwrap_or_default()
+        s.clone()
     });
-    util::write_soon(path(), data, 0o600);
+    save(&snapshot);
 }
 
 /// May pages be inspected with Safari's Web Inspector? Never in a release

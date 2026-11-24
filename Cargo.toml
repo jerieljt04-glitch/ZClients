@@ -23,6 +23,7 @@ objc2-core-graphics = "0.3.2"
 objc2-foundation = "0.3.2"
 objc2-quartz-core = "0.3.2"
 objc2-web-kit = "0.3.2"
+rusqlite = { version = "0.43", features = ["bundled"] }
 security-framework = "3.7.0"
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"

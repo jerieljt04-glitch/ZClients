@@ -5,6 +5,7 @@
 mod app;
 mod apps;
 mod cleanup;
+mod db;
 mod downloads;
 mod keychain;
 mod logins;
