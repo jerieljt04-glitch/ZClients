@@ -65,6 +65,12 @@ fn own_key() -> usize {
     })
 }
 
+impl Item {
+    pub fn source_url(&self) -> Option<&str> {
+        self.source_url.as_deref()
+    }
+}
+
 pub fn is_pdf(path: &Path) -> bool {
     path.extension().is_some_and(|e| e.eq_ignore_ascii_case("pdf"))
 }

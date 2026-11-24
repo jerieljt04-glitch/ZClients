@@ -13,7 +13,7 @@ use url::Url;
 use uuid::Uuid;
 
 use crate::model::{Effect, GOOGLE_SEARCH_ID, SortMode, Store, Workspace, ZOHO_APPS};
-use crate::{cleanup, keychain, policy, preview, suggest, tabstate, ui, util, web};
+use crate::{cleanup, keychain, policy, preview, suggest, tabstate, util, web};
 
 pub const SIDEBAR: u8 = 1;
 pub const TABS: u8 = 2;
@@ -192,7 +192,7 @@ pub fn changed(what: u8) {
     if before == 0 && what != 0 {
         util::later(|| {
             let what = PENDING.replace(0);
-            ui::refresh(what);
+            crate::shell::refresh(what);
         });
     }
 }
@@ -242,18 +242,18 @@ pub fn apply(effects: Vec<Effect>) {
             Effect::DropTab(id) => {
                 web::release(id);
                 web::forget_tab(id);
-                ui::forget_tab(id);
+                crate::shell::forget_tab(id);
                 tabstate::delete(id);
             }
             Effect::ResetTab(id) => {
                 web::sleep_tab(id);
                 web::forget_tab(id);
-                ui::forget_tab(id);
+                crate::shell::forget_tab(id);
             }
             Effect::DeleteClient { client_id, tab_ids } => {
                 for t in &tab_ids {
                     web::forget_tab(*t);
-                    ui::forget_tab(*t);
+                    crate::shell::forget_tab(*t);
                 }
                 web::forget_client(client_id);
                 let stores = web::release_client(client_id, &tab_ids);
@@ -466,7 +466,7 @@ pub fn select_tab(client: Uuid, tab: Uuid) {
 pub fn new_tab() {
     if let Some(id) = store(|s| s.active_client_id) {
         mutate(ALL, |s| s.add_tab(id, None, None, None, true));
-        ui::focus_new_tab_soon();
+        crate::shell::focus_new_tab_soon();
     }
 }
 
@@ -575,7 +575,7 @@ pub fn choose_profile(question: &str) -> Option<Uuid> {
     match profiles.len() {
         0 => None,
         1 => Some(profiles[0].0),
-        _ => ui::pick_profile(question, &profiles),
+        _ => crate::shell::pick_profile(question, &profiles),
     }
 }
 
@@ -604,6 +604,20 @@ pub fn open_in_client_workspace(client: Uuid, url: Url) {
         return open_from_search(None, url);
     }
     mutate(ALL, |s| s.open_in_client_workspace(client, &url, None));
+}
+
+/// A website opened in the Email workspace (which shows any website) as a
+/// new tab in front: where 3.0 sends a site a Zoho client may not show.
+pub fn open_in_mail(url: Url) {
+    if !policy::is_allowed_web(&url, Workspace::Mail) {
+        return;
+    }
+    mutate(ALL, |s| {
+        s.ensure_mail_client();
+        if s.add_tab(crate::model::MAIL_ID, Some(url.to_string()), None, Some(Workspace::Mail), true).is_some() {
+            s.select_client(crate::model::MAIL_ID);
+        }
+    });
 }
 
 thread_local! {
@@ -735,15 +749,14 @@ pub fn address_entered(text: &str) {
         // The Search workspace opens nothing else, not even elsewhere.
         if ws == Workspace::GoogleSearch {
             if let Some(tab) = store(|s| s.active_tab().map(|(_, t)| t.id)) {
-                ui::show_load_error(tab, web::LoadError::BlockedInSearch, Some(u.to_string()));
+                crate::shell::show_load_error(tab, web::LoadError::BlockedInSearch, Some(u.to_string()));
             }
             return;
         }
-        // Any other website from a client: the Mac's default browser,
-        // rather than nowhere.
-        if let Some(ns) = util::ns_url(u.as_str()) {
-            objc2_app_kit::NSWorkspace::sharedWorkspace().openURL(&ns);
-        }
+        // Any other website from a client: the window decides (see
+        // `shell::blocked`), rather than nowhere.
+        let tab = store(|s| s.active_tab().map(|(_, t)| t.id));
+        crate::shell::blocked(tab, &u);
         return;
     }
     let dc = store(|s| s.active_data_centre().map(str::to_string));
@@ -791,7 +804,7 @@ pub fn start_background_work() {
     std::mem::forget(util::every(45.0, || web::capture_sessions(false)));
     std::mem::forget(util::every(60.0, web::save_all_states));
     web::watch_memory_pressure();
-    web::watch_network(ui::network_restored);
+    web::watch_network(crate::shell::network_restored);
     std::mem::forget(util::every(300.0, web::sleep_idle_tabs));
     util::after(3.0, crate::session::migrate_legacy);
     util::after(2.0, || {

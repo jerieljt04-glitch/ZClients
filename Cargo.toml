@@ -7,6 +7,14 @@ license = "LicenseRef-Proprietary"
 publish = false
 build = "build.rs"
 
+[lib]
+name = "zclients"
+path = "src/lib.rs"
+
+[[bin]]
+name = "zclients-rs"
+path = "src/main.rs"
+
 # The one place the app's version lives. CFBundleShortVersionString is the
 # package version above; CFBundleVersion is this build number. build.sh and
 # the About/Settings text read both from here.

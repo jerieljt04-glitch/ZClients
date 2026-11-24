@@ -1,33 +1,10 @@
 //! ZClients — one Mac app for many signed-in Zoho profiles.
 //!
-//! Native AppKit + WebKit, driven from Rust through the objc2 bindings.
+//! The native AppKit app: the core (`zclients`, src/lib.rs) in today's
+//! AppKit window (`ui.rs`). Native AppKit + WebKit, driven from Rust through
+//! the objc2 bindings.
 
-mod app;
-mod apps;
-mod cleanup;
-mod db;
-mod downloads;
-mod keychain;
-mod logins;
-mod mailpick;
-mod model;
-mod picker;
-mod policy;
-mod preview;
-mod privacy;
-#[cfg(test)]
-mod proptests;
-mod scripts;
-mod selftest;
-mod session;
-mod settings;
-mod suggest;
-mod switcher;
-mod tabstate;
-mod theme;
-mod ui;
-mod util;
-mod web;
+use zclients::{app, selftest, settings, theme, ui, util};
 
 use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;

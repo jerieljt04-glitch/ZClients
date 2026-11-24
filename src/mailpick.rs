@@ -106,7 +106,7 @@ pub fn typed_address(text: &str) -> Option<Url> {
     policy::normalized_http_url(text).filter(|u| u.host_str().is_some_and(|h| h.contains('.')))
 }
 
-fn open(url: Url) {
+pub fn open(url: Url) {
     util::later(move || app::open_in_active_tab(url));
 }
 

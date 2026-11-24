@@ -1068,6 +1068,9 @@ thread_local! {
     static MENU_CLIENT: Cell<Option<Uuid>> = const { Cell::new(None) };
     static MENU_TAB: Cell<Option<(Uuid, Uuid)>> = const { Cell::new(None) };
     static SHEET: RefCell<Option<Sheet>> = const { RefCell::new(None) };
+    /// The window client sheets attach to when this native window was not
+    /// built (the 3.0 Tauri window hands its NSWindow over).
+    static SHEET_PARENT: RefCell<Option<Retained<NSWindow>>> = const { RefCell::new(None) };
     static MEDIA_TABS: RefCell<Vec<(Uuid, Uuid)>> = const { RefCell::new(Vec::new()) };
     /// Tabs whose last load failed: why, and the address that failed.
     static LOAD_ERRORS: RefCell<std::collections::HashMap<Uuid, (web::LoadError, Option<String>)>> = RefCell::new(std::collections::HashMap::new());
@@ -1173,7 +1176,7 @@ pub fn clear_load_error(tab: Uuid) {
     }
 }
 
-fn load_error_text(kind: web::LoadError, url: Option<&str>) -> (String, String) {
+pub fn load_error_text(kind: web::LoadError, url: Option<&str>) -> (String, String) {
     let host = url.and_then(crate::policy::parse).and_then(|u| u.host_str().map(str::to_string)).unwrap_or_else(|| "the page".into());
     match kind {
         web::LoadError::Crashed => {
@@ -1220,7 +1223,7 @@ pub enum ErrorAction {
 }
 
 impl ErrorAction {
-    fn title(self) -> &'static str {
+    pub fn title(self) -> &'static str {
         match self {
             ErrorAction::TryAgain => "Try Again",
             ErrorAction::OpenInBrowser => "Open in Browser",
@@ -3313,7 +3316,18 @@ pub fn show_client_sheet(client: Option<Uuid>) {
     };
     SHEET.with_borrow_mut(|s| *s = Some(sheet));
     sheet_set_login_mode(mode);
-    with_ui(|u| unsafe { u.window.beginSheet_completionHandler(&window, None) });
+    if let Some(parent) = sheet_parent() {
+        unsafe { parent.beginSheet_completionHandler(&window, None) };
+    }
+}
+
+/// Another window to attach client sheets to (the 3.0 Tauri window).
+pub fn set_sheet_parent(window: Retained<NSWindow>) {
+    SHEET_PARENT.with_borrow_mut(|p| *p = Some(window));
+}
+
+fn sheet_parent() -> Option<Retained<NSWindow>> {
+    with_ui(|u| u.window.clone()).or_else(|| SHEET_PARENT.with_borrow(|p| p.clone()))
 }
 
 /// Show the email/password fields only while the user is entering a new
@@ -3434,7 +3448,9 @@ fn sheet_finish(save: bool) {
     } else {
         sheet.password.setStringValue(&util::ns(""));
     }
-    with_ui(|u| u.window.endSheet(&sheet.window));
+    if let Some(parent) = sheet_parent() {
+        parent.endSheet(&sheet.window);
+    }
     sheet.window.orderOut(None);
     // The shared colour panel the colour well opened would otherwise float
     // on, editing nothing.

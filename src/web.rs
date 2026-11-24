@@ -39,7 +39,7 @@ use uuid::Uuid;
 
 use crate::model::{Tab, Workspace};
 use crate::policy::{Capability, Decision, Origin};
-use crate::{app, downloads, keychain, policy, scripts, session, settings, tabstate, ui, util};
+use crate::{app, downloads, keychain, policy, scripts, session, settings, tabstate, util};
 
 /// How recently a real key press or click must have happened for a page to
 /// open a window, start a download or open another app without asking.
@@ -671,7 +671,7 @@ define_class!(
                         // The editor has no find of its own: the app's.
                         Some(key @ ("f" | "g" | "shift+g")) => {
                             let key = key.to_string();
-                            util::later(move || ui::editor_left_find_key(&key));
+                            util::later(move || crate::shell::editor_left_find_key(&key));
                         }
                         Some(_) => {}
                         None => web.ivars().code_editor.set(get("editor").as_deref() == Some("yes")),
@@ -814,7 +814,7 @@ define_class!(
                 z.ivars().typed_at.replace(None);
             }
             if let Some(tab) = self.ivars().tab_id {
-                ui::clear_load_error(tab);
+                crate::shell::clear_load_error(tab);
             }
             if ns_str_url(unsafe { web.URL() }).is_some_and(|u| u != "about:blank") {
                 self.ivars().fresh.set(false);
@@ -856,7 +856,7 @@ define_class!(
             }
             if let (Some(tab), Some(kind)) = (self.ivars().tab_id, kind) {
                 let failing = e.userInfo().objectForKey(&util::ns("NSErrorFailingURLStringKey")).and_then(|v| v.downcast::<NSString>().ok()).map(|s| s.to_string());
-                ui::show_load_error(tab, kind, failing);
+                crate::shell::show_load_error(tab, kind, failing);
             }
         }
 
@@ -892,7 +892,7 @@ define_class!(
             match self.ivars().tab_id {
                 Some(tab) if again => {
                     util::log("a page crashed twice within a minute; not reloading it again");
-                    util::later(move || ui::show_load_error(tab, LoadError::Crashed, url));
+                    util::later(move || crate::shell::show_load_error(tab, LoadError::Crashed, url));
                 }
                 _ => unsafe {
                     web.reload();
@@ -959,8 +959,8 @@ define_class!(
                 util::log("window.print() ignored: page not in front or its dialogs are blocked");
                 return;
             }
-            if iv.tab_id.is_some() && !ui::window_visible() {
-                ui::show_window();
+            if iv.tab_id.is_some() && !crate::shell::window_visible() {
+                crate::shell::show_window();
             }
             print_view(web, frame);
         }
@@ -981,7 +981,7 @@ define_class!(
                 None => downloads::safe_filename(&suggested.to_string()),
             };
             downloads::save_from_tab(data.to_vec(), &name, iv.client_id, iv.tab_id);
-            util::later(ui::show_downloads);
+            util::later(crate::shell::show_downloads);
         }
     }
 
@@ -1385,8 +1385,8 @@ impl Coordinator {
             });
         }
         // A sheet on the hidden main window would wait unseen.
-        if iv.tab_id.is_some() && !ui::window_visible() {
-            ui::show_window();
+        if iv.tab_id.is_some() && !crate::shell::window_visible() {
+            crate::shell::show_window();
         }
         let offer_stop = dialog_offers_suppression(&mut iv.dialogs.borrow_mut(), Instant::now());
         let title = format!("{} — {}", profile_name(iv.client_id), origin_title(frame));
@@ -1439,7 +1439,7 @@ impl Coordinator {
         match self.ivars().tab_id {
             Some(tab) => {
                 let url = url.to_string();
-                util::later(move || ui::show_load_error(tab, LoadError::BlockedInSearch, Some(url)));
+                util::later(move || crate::shell::show_load_error(tab, LoadError::BlockedInSearch, Some(url)));
             }
             None => self.close_if_blank(),
         }
@@ -1543,7 +1543,7 @@ impl Coordinator {
                 return WKNavigationActionPolicy::Cancel;
             }
             if policy::is_https(&url) {
-                open_externally(&url);
+                crate::shell::blocked(iv.tab_id, &url);
                 return WKNavigationActionPolicy::Cancel;
             }
         }
@@ -1721,9 +1721,10 @@ impl Coordinator {
             };
         }
         // An ordinary outside website the user clicked through to (a lead's
-        // homepage, a help article): open it in the default browser.
+        // homepage, a help article): the window decides (the native window
+        // opens it in the default browser; 3.0 offers Email or Search).
         if probe_was_user && let Some(u) = url {
-            open_externally(&u);
+            crate::shell::blocked(iv.tab_id, &u);
         }
         WKNavigationResponsePolicy::Cancel
     }
@@ -1974,7 +1975,7 @@ impl Coordinator {
     }
 }
 
-fn open_externally(url: &Url) {
+pub fn open_externally(url: &Url) {
     // Self-tests check what would open without opening other apps.
     if util::is_test_build() && std::env::var_os("ZCLIENTS_NO_EXTERNAL").is_some() {
         util::log(format!("SELFTEST would open externally: {}:", url.scheme()));
@@ -2213,7 +2214,7 @@ fn load_tab(view: &ZWebView, tab: &Tab) {
                         }
                         Err(e) => {
                             util::log(format!("document preview failed: {e}"));
-                            ui::show_load_error(tab_id, LoadError::PreviewFailed, None);
+                            crate::shell::show_load_error(tab_id, LoadError::PreviewFailed, None);
                         }
                     });
                 });
@@ -2269,7 +2270,7 @@ fn load_tab(view: &ZWebView, tab: &Tab) {
 /// Shown on the next turn: `load_tab` can run inside a content refresh.
 fn explain_blank(tab: Uuid, kind: LoadError, url: Option<String>) {
     util::log(format!("tab left blank: {kind:?}"));
-    util::later(move || ui::show_load_error(tab, kind, url));
+    util::later(move || crate::shell::show_load_error(tab, kind, url));
 }
 
 fn touch(p: &mut Pool, id: Uuid) {
