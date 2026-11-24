@@ -170,6 +170,7 @@ export function Toolbar(props: { sidebarOpen: boolean; onToggleSidebar: () => vo
               }
               setText(state()?.address ?? "");
               input.blur();
+              ipc.focusPage();
             }
             if ((e.key === "ArrowDown" || e.key === "ArrowUp") && onLauncher() && query() && matches().length) {
               e.preventDefault();

@@ -7,11 +7,24 @@ export function Badge(props: { profile: Profile; size?: number }) {
   const size = () => props.size ?? 28;
   return (
     <span
-      class="grid shrink-0 place-items-center rounded-md text-[11px] font-semibold text-white"
-      style={{ width: `${size()}px`, height: `${size()}px`, background: props.profile.colorHex }}
+      class="grid shrink-0 place-items-center rounded-md font-semibold"
+      style={{
+        width: `${size()}px`,
+        height: `${size()}px`,
+        background: props.profile.colorHex,
+        color: props.profile.glyphColor,
+        "font-size": `${size() < 24 ? Math.max(9, size() * 0.5) : size() * 0.4}px`,
+      }}
       aria-hidden="true"
     >
-      {props.profile.kind === "search" ? "⌕" : props.profile.kind === "mail" ? "✉" : props.profile.initials}
+      {/* The client's symbol when it has one (drawn by macOS), else its initials (one on a small tile). */}
+      {props.profile.symbolImage ? (
+        <img src={props.profile.symbolImage} alt="" draggable={false} style={{ width: `${size() * 0.58}px`, height: `${size() * 0.58}px`, "object-fit": "contain" }} />
+      ) : size() < 24 ? (
+        props.profile.initials.slice(0, 1)
+      ) : (
+        props.profile.initials
+      )}
     </span>
   );
 }

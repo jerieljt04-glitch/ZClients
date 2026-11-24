@@ -34,6 +34,13 @@ export function App() {
     };
     window.addEventListener("keydown", ctrlTab, true);
     onCleanup(() => window.removeEventListener("keydown", ctrlTab, true));
+    // Esc belongs to the chrome's own fields (find, address, suggestions).
+    // Let through, macOS gives it to the window, which leaves full screen.
+    const keepEsc = (e: KeyboardEvent) => {
+      if (e.key === "Escape") e.preventDefault();
+    };
+    window.addEventListener("keydown", keepEsc, true);
+    onCleanup(() => window.removeEventListener("keydown", keepEsc, true));
     const ro = new ResizeObserver(send);
     ro.observe(content);
     window.addEventListener("resize", send);

@@ -230,9 +230,18 @@ fn on_menu(app: &AppHandle, id: &str) {
         "download-page" => web::download_current(),
         "print" => web::print(),
         "close-tab" => app::close_active_tab(),
-        "find" => emit(app, "find://open"),
-        "find-next" => emit(app, "find://next"),
-        "find-prev" => emit(app, "find://prev"),
+        // The find field needs the keyboard: a page that has it would
+        // otherwise get the typing and the Esc (which then reached the
+        // window and left full screen).
+        // Moved after the key event is done (as ⌘L does): moved during it,
+        // the page that sent the key equivalent took the keyboard back.
+        "find" | "find-next" | "find-prev" => {
+            let (a, event) = (app.clone(), format!("find://{}", id.strip_prefix("find-").unwrap_or("open")));
+            util::later(move || {
+                chrome::focus_chrome();
+                emit(&a, &event);
+            });
+        }
         "toggle-sidebar" => emit(app, "sidebar://toggle"),
         "zoom-in" => web::zoom(0.1),
         "zoom-out" => web::zoom(-0.1),
@@ -485,6 +494,8 @@ fn main() {
             chrome::set_content_rect,
             chrome::chrome_ready,
             chrome::open_settings,
+            chrome::focus_page,
+            chrome::find_bar,
             chrome::hide_palette,
             chrome::blocked_open_in,
             chrome::dismiss_blocked,
@@ -522,6 +533,7 @@ fn main() {
                 zclients::ui::set_sheet_parent(w.clone());
                 chrome::attach(w);
             }
+            chrome::watch_escape();
             util::after(2.0, zclients::shell::show_window);
             util::log(format!("PERF window built at {:.0} ms", util::ms_since_start()));
             web::prewarm_active_profile();

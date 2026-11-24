@@ -111,8 +111,8 @@ fn place_content() {
     }
 }
 
-/// Give the keyboard to the chrome (its address field), not the page.
-fn focus_chrome() {
+/// Give the keyboard to the chrome (its address field, find field), not the page.
+pub fn focus_chrome() {
     let Some(a) = APP.get() else { return };
     let Some(w) = a.get_webview_window("chrome") else { return };
     let _ = w.with_webview(move |wv| {
@@ -141,6 +141,42 @@ pub struct ProfileView {
     kind: &'static str,
     subtitle: String,
     symbol: Option<String>,
+    /// The client's symbol (SF Symbol) drawn in `glyph_color`, as a PNG data URL.
+    symbol_image: Option<String>,
+    /// White or near-black, whichever reads at 4.5:1 on `color_hex` (2.0 D4).
+    glyph_color: &'static str,
+}
+
+thread_local! {
+    static SYMBOLS: RefCell<HashMap<(String, &'static str), Option<String>>> = RefCell::new(HashMap::new());
+}
+
+/// An SF Symbol in one colour, as a PNG data URL the chrome can show (a web
+/// page cannot draw SF Symbols itself). Made once per symbol and colour.
+fn symbol_image(name: &str, glyph: &'static str) -> Option<String> {
+    if let Some(hit) = SYMBOLS.with_borrow(|m| m.get(&(name.to_string(), glyph)).cloned()) {
+        return hit;
+    }
+    let made = render_symbol(name, glyph);
+    SYMBOLS.with_borrow_mut(|m| m.insert((name.to_string(), glyph), made.clone()));
+    made
+}
+
+fn render_symbol(name: &str, glyph: &str) -> Option<String> {
+    use objc2::AllocAnyThread;
+    use objc2_app_kit::{NSBitmapImageFileType, NSBitmapImageRep, NSImage, NSImageSymbolConfiguration};
+    use objc2_foundation::{NSArray, NSDictionary};
+    let img = NSImage::imageWithSystemSymbolName_accessibilityDescription(&util::ns(name), None)?;
+    let weight = unsafe { objc2_app_kit::NSFontWeightSemibold };
+    let size = NSImageSymbolConfiguration::configurationWithPointSize_weight(48.0, weight);
+    let colour = NSImageSymbolConfiguration::configurationWithPaletteColors(&NSArray::from_retained_slice(&[util::color(glyph)]));
+    let img = img.imageWithSymbolConfiguration(&size.configurationByApplyingConfiguration(&colour))?;
+    let mut rect = NSRect::new(NSPoint::new(0.0, 0.0), img.size());
+    let cg = unsafe { img.CGImageForProposedRect_context_hints(&mut rect, None, None) }?;
+    let rep = NSBitmapImageRep::initWithCGImage(NSBitmapImageRep::alloc(), &cg);
+    let png = unsafe { rep.representationUsingType_properties(NSBitmapImageFileType::PNG, &NSDictionary::new()) }?;
+    let b64 = png.base64EncodedStringWithOptions(objc2_foundation::NSDataBase64EncodingOptions(0));
+    Some(format!("data:image/png;base64,{b64}"))
 }
 
 #[derive(TS, Serialize, Clone)]
@@ -274,6 +310,19 @@ pub fn snapshot() -> ChromeState {
                     format!("{} tab{}", c.tabs.len(), if c.tabs.len() == 1 { "" } else { "s" })
                 },
                 symbol: c.symbol_name.clone(),
+                // Search and Email have no chosen symbol: the native sidebar's.
+                symbol_image: c
+                    .symbol_name
+                    .as_deref()
+                    .or(if c.is_search() {
+                        Some("magnifyingglass")
+                    } else if c.is_mail() {
+                        Some("envelope.fill")
+                    } else {
+                        None
+                    })
+                    .and_then(|n| symbol_image(n, zclients::theme::glyph_on(&c.color_hex))),
+                glyph_color: zclients::theme::glyph_on(&c.color_hex),
             })
             .collect();
         let active = s.active_client();
@@ -633,6 +682,57 @@ pub fn chrome_ready(app: AppHandle) {
     });
 }
 
+/// Whether the chrome's find bar is open (it says so when it opens and closes).
+pub static FIND_OPEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+#[tauri::command]
+pub fn find_bar(open: bool) {
+    if util::is_test_build() {
+        util::log(format!("KEYS find bar open={open}"));
+    }
+    FIND_OPEN.store(open, std::sync::atomic::Ordering::SeqCst);
+}
+
+/// Esc while the find bar is open closes it, wherever the keyboard is (the
+/// find field, or the page, which WebKit's find makes first responder to show
+/// a match). Watched app-wide, before the key reaches any view: let through,
+/// an Esc nobody handles reaches the window, which leaves full screen.
+pub fn watch_escape() {
+    use objc2_app_kit::{NSEvent, NSEventMask};
+    let block = block2::RcBlock::new(|event: std::ptr::NonNull<NSEvent>| -> *mut NSEvent {
+        let e = unsafe { event.as_ref() };
+        let main_is_key = HOST.with_borrow(|h| h.window.as_ref().is_some_and(|w| w.isKeyWindow()));
+        if e.keyCode() == 53 && util::is_test_build() {
+            util::log(format!("KEYS esc seen: main window key={main_is_key} find open={}", FIND_OPEN.load(std::sync::atomic::Ordering::SeqCst)));
+        }
+        if e.keyCode() == 53 && main_is_key && FIND_OPEN.load(std::sync::atomic::Ordering::SeqCst) {
+            FIND_OPEN.store(false, std::sync::atomic::Ordering::SeqCst);
+            if let Some(a) = APP.get() {
+                let _ = a.emit_to("chrome", "find://close", ());
+            }
+            return std::ptr::null_mut();
+        }
+        event.as_ptr()
+    });
+    let monitor = unsafe { NSEvent::addLocalMonitorForEventsMatchingMask_handler(NSEventMask::KeyDown, &block) };
+    std::mem::forget(monitor);
+}
+
+/// Give the keyboard back to the page in front (after Esc in the find or
+/// address field), as the 2.x window does.
+#[tauri::command]
+pub fn focus_page(app: AppHandle) -> Result<(), String> {
+    if util::is_test_build() && std::env::var("ZCLIENTS_SELFTEST").as_deref() == Ok("keys") {
+        util::log("KEYS focus back to the page");
+    }
+    on_main(&app, || {
+        let (Some(win), Some(view)) = (HOST.with_borrow(|h| h.window.clone()), web::active_view()) else { return };
+        if HOST.with_borrow(|h| h.content.as_ref().is_some_and(|c| !c.isHidden())) {
+            win.makeFirstResponder(Some(&view));
+        }
+    })
+}
+
 #[tauri::command]
 pub fn open_settings(app: AppHandle) -> Result<(), String> {
     on_main(&app, zclients::privacy::show)
@@ -655,6 +755,9 @@ pub async fn find(app: AppHandle, text: String, backwards: bool) -> Result<bool,
     let (tx, rx) = std::sync::mpsc::channel::<bool>();
     app.run_on_main_thread(move || {
         web::find(&text, backwards, move |found| {
+            // WebKit makes the page first responder to show the match; the
+            // find field must keep the keyboard (typing, Return, Esc).
+            focus_chrome();
             let _ = tx.send(found);
         })
     })
