@@ -1,4 +1,4 @@
-import { createSignal, For } from "solid-js";
+import { createSignal, For, onMount } from "solid-js";
 import { invoke } from "@tauri-apps/api/core";
 import { useEvent } from "./events";
 import type { Suggestion as Item } from "./types";
@@ -8,10 +8,14 @@ import type { Suggestion as Item } from "./types";
 export function Suggest() {
   const [items, setItems] = createSignal<Item[]>([]);
   const [sel, setSel] = createSignal(-1);
-  useEvent<{ items: Item[]; selected: number }>("suggest://items", (p) => {
+  const take = (p: { items: Item[]; selected: number } | null) => {
+    if (!p) return;
     setItems(p.items);
     setSel(p.selected);
-  });
+  };
+  useEvent<{ items: Item[]; selected: number }>("suggest://items", take);
+  // The first list can arrive before this page has loaded: ask for it.
+  onMount(async () => take(await invoke("last_suggestions")));
   return (
     <div class="p-1">
       <div class="overflow-hidden rounded-lg bg-white/95 py-1 shadow-xl ring-1 ring-black/10 backdrop-blur dark:bg-neutral-800/95 dark:text-neutral-100" role="listbox" aria-label="Suggestions">

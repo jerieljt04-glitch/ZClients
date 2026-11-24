@@ -187,3 +187,37 @@ pub fn keys() {
     }
     util::after(1.0, tick);
 }
+
+/// `ZCLIENTS_SELFTEST=launcher`: on a new tab, typing in the address bar
+/// finds Zoho apps and Return opens the first; an address still loads.
+pub fn launcher(app: AppHandle) {
+    use tauri::Emitter;
+    let zoho = app::store(|s| s.clients.iter().find(|c| !c.is_system()).map(|c| c.id));
+    let say = move |a: &AppHandle, event: &'static str, text: &'static str| {
+        let _ = a.emit_to("chrome", event, text);
+    };
+    let tab_url = || app::store(|s| s.active_tab().map(|(_, t)| t.url.clone().unwrap_or_else(|| "(launcher)".into()))).unwrap_or_default();
+    util::after(2.0, move || {
+        if let Some(c) = zoho {
+            app::select_client(c);
+        }
+        app::new_tab();
+        util::log(format!("LAUNCHER new tab: {}", tab_url()));
+    });
+    let a = app.clone();
+    util::after(3.5, move || say(&a, "test://type", "boo"));
+    util::after(5.0, || util::log("SHOT typed"));
+    let a = app.clone();
+    util::after(6.0, move || say(&a, "test://type", "invoice"));
+    let a = app.clone();
+    util::after(7.0, move || say(&a, "test://submit", ""));
+    util::after(10.0, move || util::log(format!("LAUNCHER Return on \"invoice\" opened: {}", tab_url())));
+    util::after(10.5, || util::log("SHOT opened"));
+    util::after(11.0, app::new_tab);
+    let a = app.clone();
+    util::after(12.0, move || say(&a, "test://type", "desk.zoho.com"));
+    let a = app.clone();
+    util::after(13.0, move || say(&a, "test://submit", ""));
+    util::after(16.0, move || util::log(format!("LAUNCHER Return on \"desk.zoho.com\" opened: {}", tab_url())));
+    util::after(17.0, move || crate::finish_quit(&app));
+}

@@ -471,6 +471,13 @@ pub fn zoho_apps() -> Vec<AppView> {
     apps::ZOHO_APPS.iter().enumerate().map(|(index, a)| AppView { index, name: a.name, category: a.category, color: a.color, keywords: a.keywords }).collect()
 }
 
+/// The Zoho apps matching what is typed, best first (names, slugs and the
+/// plain words people search with: "invoice", "chat", "leads"…).
+#[tauri::command]
+pub fn search_apps(text: String) -> Vec<usize> {
+    apps::search(&text)
+}
+
 #[tauri::command]
 pub fn mail_providers() -> Vec<(&'static str, &'static str)> {
     mailpick::PROVIDERS.to_vec()

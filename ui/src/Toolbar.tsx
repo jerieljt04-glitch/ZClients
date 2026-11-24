@@ -1,9 +1,10 @@
-import { createEffect, createSignal, onCleanup, onMount, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, on, onCleanup, onMount, Show } from "solid-js";
 import { listen } from "@tauri-apps/api/event";
 import { state } from "./store";
 import { ipc } from "./ipc";
 import { Badge } from "./Sidebar";
 import type { Suggestion } from "./types";
+import { looksLikeAddress, matches, pick, query, setPick, setQuery } from "./query";
 
 function IconButton(props: { label: string; disabled?: boolean; onClick: () => void; children: any }) {
   return (
@@ -49,6 +50,17 @@ export function Toolbar(props: { sidebarOpen: boolean; onToggleSidebar: () => vo
     showHits(items, -1);
   };
   const active = () => state()?.profiles.find((p) => p.id === state()?.activeProfileId);
+  const onLauncher = () => state()?.content.kind === "launcher";
+  // A new tab, another tab or another client: start the launcher afresh.
+  // (Only when the tab really changes: the state is re-sent many times a
+  // second while pages load, and must not wipe what is being typed.)
+  const activeTab = createMemo(() => state()?.activeTabId ?? null);
+  createEffect(
+    on(activeTab, () => {
+      setQuery("");
+      setPick(0);
+    }, { defer: true }),
+  );
   const page = () => state()?.page;
 
   // Show where the tab is unless the user is typing.
@@ -61,6 +73,17 @@ export function Toolbar(props: { sidebarOpen: boolean; onToggleSidebar: () => vo
     const un = await listen("focus://address", () => {
       input.focus();
       input.select();
+    });
+    // Test builds: type into the field without a keyboard (self-tests).
+    const un3 = await listen<string>("test://type", (e) => {
+      input.focus();
+      input.value = e.payload;
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    const un4 = await listen("test://submit", () => form.requestSubmit());
+    onCleanup(() => {
+      un3();
+      un4();
     });
     const un2 = await listen("address://picked", () => {
       closeHits();
@@ -99,8 +122,16 @@ export function Toolbar(props: { sidebarOpen: boolean; onToggleSidebar: () => vo
         class="relative min-w-0 flex-1"
         onSubmit={(e) => {
           e.preventDefault();
-          const pick = hits()[sel()];
-          const t = pick ? pick.input : text().trim();
+          // A new tab: Return opens the highlighted Zoho app.
+          const app = onLauncher() && query() ? matches()[pick()] : undefined;
+          if (app !== undefined) {
+            setQuery("");
+            ipc.openApp(app);
+            input.blur();
+            return;
+          }
+          const chosen = hits()[sel()];
+          const t = chosen ? chosen.input : text().trim();
           closeHits();
           if (t) ipc.submitAddress(t);
           input.blur();
@@ -120,14 +151,31 @@ export function Toolbar(props: { sidebarOpen: boolean; onToggleSidebar: () => vo
             closeHits();
           }}
           onInput={(e) => {
-            setText(e.currentTarget.value);
-            lookUp(e.currentTarget.value);
+            const v = e.currentTarget.value;
+            setText(v);
+            if (onLauncher()) {
+              // The launcher below filters as you type; no dropdown over it.
+              setQuery(looksLikeAddress(v) ? "" : v);
+              setPick(0);
+              closeHits();
+            } else lookUp(v);
           }}
           onKeyDown={(e) => {
             if (e.key === "Escape") {
               if (hits().length) return closeHits();
+              if (query()) {
+                setQuery("");
+                setText("");
+                return;
+              }
               setText(state()?.address ?? "");
               input.blur();
+            }
+            if ((e.key === "ArrowDown" || e.key === "ArrowUp") && onLauncher() && query() && matches().length) {
+              e.preventDefault();
+              const n = matches().length;
+              setPick((p) => (e.key === "ArrowDown" ? (p + 1) % n : (p - 1 + n) % n));
+              return;
             }
             if ((e.key === "ArrowDown" || e.key === "ArrowUp") && hits().length) {
               e.preventDefault();

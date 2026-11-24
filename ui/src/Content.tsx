@@ -1,4 +1,5 @@
-import { createMemo, createResource, createSignal, For, Match, Show, Switch } from "solid-js";
+import { createEffect, createMemo, createResource, createSignal, For, Match, Show, Switch } from "solid-js";
+import { matches, pick, query, setMatches } from "./query";
 import { ipc } from "./ipc";
 import type { ChromeState, Content as C, ZohoApp } from "./types";
 
@@ -22,49 +23,74 @@ export function Content(props: { state: ChromeState }) {
 
 const [apps] = createResource(() => ipc.zohoApps());
 
+function AppTile(props: { app: ZohoApp; picked?: boolean }) {
+  return (
+    <button
+      class="flex items-center gap-2 rounded-lg px-2.5 py-2 text-left ring-1 ring-black/10 hover:bg-black/5 dark:ring-white/10 dark:hover:bg-white/5"
+      classList={{ "ring-2 !ring-blue-500 bg-blue-500/10": props.picked }}
+      aria-current={props.picked ? "true" : undefined}
+      onClick={() => ipc.openApp(props.app.index)}
+    >
+      <span class="grid h-7 w-7 shrink-0 place-items-center rounded-md text-[11px] font-bold text-white" style={{ background: props.app.color }}>
+        {props.app.name.slice(0, 2)}
+      </span>
+      <span class="truncate font-medium">{props.app.name}</span>
+      <Show when={props.picked}>
+        <span class="ml-auto pl-1 text-[11px] text-blue-600 dark:text-blue-400">↩︎</span>
+      </Show>
+    </button>
+  );
+}
+
+// The new-tab page. Typing in the address bar finds the app: the best
+// matches come first (names and the words people search with), the first is
+// highlighted, ↑/↓ move, Return opens it. Nothing typed: every app by group.
 function Launcher(props: { profileName: string }) {
-  const [q, setQ] = createSignal("");
-  const hits = createMemo(() => {
-    const t = q().trim().toLowerCase();
-    return (apps() ?? []).filter((a) => !t || a.name.toLowerCase().includes(t) || a.keywords.includes(t) || a.category.toLowerCase().includes(t));
-  });
+  const [ranked] = createResource(query, async (q) => (q.trim() ? ipc.searchApps(q) : []));
+  createEffect(() => setMatches(query().trim() ? (ranked() ?? []) : []));
+  const byIndex = createMemo(() => new Map((apps() ?? []).map((a) => [a.index, a])));
+  const found = createMemo(() => matches().map((i) => byIndex().get(i)).filter((a): a is ZohoApp => !!a));
   const groups = createMemo(() => {
     const m = new Map<string, ZohoApp[]>();
-    for (const a of hits()) m.set(a.category, [...(m.get(a.category) ?? []), a]);
+    for (const a of apps() ?? []) m.set(a.category, [...(m.get(a.category) ?? []), a]);
     return [...m.entries()];
   });
   return (
     <div class="h-full overflow-y-auto px-10 py-8">
       <div class="mx-auto max-w-4xl">
         <h1 class="text-2xl font-bold">Open a Zoho app</h1>
-        <p class="mt-1 text-neutral-500">In {props.profileName}, with its own sign-in.</p>
-        <input
-          class="mt-4 w-full max-w-md rounded-lg bg-neutral-100 px-3 py-2 outline-none focus:ring-2 focus:ring-blue-500 dark:bg-neutral-800"
-          placeholder="Search apps (invoice, chat, leads…)"
-          aria-label="Search Zoho apps"
-          value={q()}
-          onInput={(e) => setQ(e.currentTarget.value)}
-          onKeyDown={(e) => e.key === "Enter" && hits()[0] && ipc.openApp(hits()[0].index)}
-        />
-        <For each={groups()}>
-          {([category, list]) => (
-            <section class="mt-6">
-              <h2 class="mb-2 text-[11px] font-semibold uppercase tracking-wide text-neutral-500">{category}</h2>
+        <p class="mt-1 text-neutral-500">
+          In {props.profileName}, with its own sign-in. Type an app's name in the address bar above (books, crm, desk, invoice…), then press Return.
+        </p>
+        <Show
+          when={query().trim()}
+          fallback={
+            <For each={groups()}>
+              {([category, list]) => (
+                <section class="mt-6">
+                  <h2 class="mb-2 text-[11px] font-semibold uppercase tracking-wide text-neutral-500">{category}</h2>
+                  <div class="grid grid-cols-[repeat(auto-fill,minmax(150px,1fr))] gap-2">
+                    <For each={list}>{(a) => <AppTile app={a} />}</For>
+                  </div>
+                </section>
+              )}
+            </For>
+          }
+        >
+          <section class="mt-6" aria-live="polite">
+            <h2 class="mb-2 text-[11px] font-semibold uppercase tracking-wide text-neutral-500">
+              Matches for “{query().trim()}” · ↑↓ to choose, Return to open
+            </h2>
+            <Show
+              when={found().length}
+              fallback={<p class="text-neutral-500">No Zoho app matches. Press Return to search Google for “{query().trim()}”.</p>}
+            >
               <div class="grid grid-cols-[repeat(auto-fill,minmax(150px,1fr))] gap-2">
-                <For each={list}>
-                  {(a) => (
-                    <button class="flex items-center gap-2 rounded-lg px-2.5 py-2 text-left ring-1 ring-black/10 hover:bg-black/5 dark:ring-white/10 dark:hover:bg-white/5" onClick={() => ipc.openApp(a.index)}>
-                      <span class="grid h-7 w-7 shrink-0 place-items-center rounded-md text-[11px] font-bold text-white" style={{ background: a.color }}>
-                        {a.name.slice(0, 2)}
-                      </span>
-                      <span class="truncate font-medium">{a.name}</span>
-                    </button>
-                  )}
-                </For>
+                <For each={found()}>{(a, n) => <AppTile app={a} picked={n() === pick()} />}</For>
               </div>
-            </section>
-          )}
-        </For>
+            </Show>
+          </section>
+        </Show>
       </div>
     </div>
   );

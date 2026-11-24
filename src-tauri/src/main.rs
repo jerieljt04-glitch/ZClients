@@ -271,8 +271,20 @@ fn on_menu(app: &AppHandle, id: &str) {
 // ---- address suggestions: a small window under the address field, above
 // the page, that never takes the keyboard from the field ----
 
+static LAST_SUGGESTIONS: std::sync::Mutex<Option<serde_json::Value>> = std::sync::Mutex::new(None);
+
+/// The suggestions window asks for the current list once its page has
+/// loaded: the list sent while it was still loading would otherwise be lost.
+#[tauri::command]
+fn last_suggestions() -> Option<serde_json::Value> {
+    LAST_SUGGESTIONS.lock().ok().and_then(|g| g.clone())
+}
+
 #[tauri::command]
 fn show_suggestions(app: AppHandle, x: f64, y: f64, width: f64, payload: serde_json::Value) {
+    if let Ok(mut g) = LAST_SUGGESTIONS.lock() {
+        *g = Some(payload.clone());
+    }
     let a = app.clone();
     let _ = app.run_on_main_thread(move || {
         let window = match a.get_webview_window("suggest") {
@@ -458,6 +470,8 @@ fn main() {
             chrome::state,
             chrome::zoho_apps,
             chrome::mail_providers,
+            chrome::search_apps,
+            last_suggestions,
             chrome::select_profile,
             chrome::select_tab,
             chrome::close_tab,
@@ -519,6 +533,7 @@ fn main() {
                     Ok("isolation") => selftest::isolation(app.handle().clone(), true),
                     Ok("isolation-check") => selftest::isolation(app.handle().clone(), false),
                     Ok("keys") => selftest::keys(),
+                    Ok("launcher") => selftest::launcher(app.handle().clone()),
                     _ => {}
                 }
             }

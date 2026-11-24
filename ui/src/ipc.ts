@@ -7,6 +7,7 @@ export const ipc = {
   state: () => invoke<ChromeState>("state"),
   zohoApps: () => invoke<ZohoApp[]>("zoho_apps"),
   mailProviders: () => invoke<[string, string][]>("mail_providers"),
+  searchApps: (text: string) => invoke<number[]>("search_apps", { text }),
   selectProfile: (id: string) => invoke<void>("select_profile", { id }),
   selectTab: (profileId: string, tabId: string) => invoke<void>("select_tab", { profileId, tabId }),
   closeTab: (profileId: string, tabId: string) => invoke<void>("close_tab", { profileId, tabId }),
