@@ -1,0 +1,12 @@
+@import "tailwindcss";
+
+:root { color-scheme: light dark; }
+html, body, #root { height: 100%; margin: 0; overflow: hidden; }
+body {
+  font: 13px/1.35 -apple-system, BlinkMacSystemFont, "SF Pro Text", sans-serif;
+  -webkit-user-select: none; user-select: none; cursor: default;
+  -webkit-font-smoothing: antialiased;
+}
+body.palette { background: transparent; }
+input { -webkit-user-select: text; user-select: text; }
+button:focus-visible, input:focus-visible { outline: 2px solid rgb(59 130 246 / .7); outline-offset: 1px; }

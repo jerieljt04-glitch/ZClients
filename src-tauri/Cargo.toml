@@ -1,0 +1,33 @@
+[package]
+name = "zclients-tauri"
+description = "ZClients 3.0 — the core (zclients) in a Tauri v2 window with a SolidJS chrome"
+version = "3.0.0-alpha.1"
+edition = "2024"
+license = "LicenseRef-Proprietary"
+publish = false
+
+# Its own workspace and lock file: the native app's CI gate (scripts/check.sh)
+# is unchanged while the 3.0 window is built.
+[workspace]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+zclients = { path = "..", package = "zclients-rs" }
+tauri = { version = "2", features = ["macos-private-api"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+url = "2.5.9"
+uuid = "1"
+objc2 = "0.6.5"
+objc2-foundation = "0.3.2"
+objc2-app-kit = "0.3.2"
+ts-rs = "12"
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+strip = true
+panic = "abort"

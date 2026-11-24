@@ -1,0 +1,3 @@
+# ts-rs writes the chrome's IPC types here on `cargo test` (make bindings).
+[env]
+TS_RS_EXPORT_DIR = { value = "../ui/src/bindings", relative = true }

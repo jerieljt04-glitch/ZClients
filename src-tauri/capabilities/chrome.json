@@ -1,0 +1,6 @@
+{
+  "identifier": "chrome",
+  "description": "The SolidJS chrome and the ⌘K palette. Zoho, Search and Email pages are native WKWebViews from the core and get no IPC at all.",
+  "windows": ["chrome", "palette"],
+  "permissions": ["core:default", "core:window:allow-start-dragging"]
+}

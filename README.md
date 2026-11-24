@@ -33,6 +33,26 @@ More: `docs/SECURITY-PLAN.md` (threat model), `docs/MIGRATION.md` (data
 formats, rollback), `docs/TESTING.md` (self-tests, manual checklist, VoiceOver
 script), `docs/PRIVATE-API.md`.
 
+## ZClients 3.0 window (in progress, Test app only)
+
+The core is a library (`src/lib.rs`, crate `zclients`) that reaches its window
+only through `src/shell.rs`. Two hosts use it: the native AppKit app
+(`src/main.rs` + `ui.rs`, what ships today) and the 3.0 Tauri v2 app
+(`src-tauri/`) whose chrome is SolidJS + Tailwind (`ui/`). Pages stay the
+core's native WebKit views in both, so profile isolation and every policy rule
+are shared.
+
+```sh
+make check        # native gate (scripts/check.sh) + 3.0 host clippy + chrome typecheck + IPC bindings
+make test-app     # "ZClients 3 Test" (universal, ad-hoc signed, bundle id com.zport.swift.test)
+make selftest-3   # chrome walkthrough, isolation (cookie/localStorage/IndexedDB), isolation after relaunch
+```
+
+IPC types are generated from `src-tauri/src/chrome.rs` into `ui/src/bindings`
+(ts-rs); `make bindings` fails if they are stale. The 3.0 window never opens
+the default browser: a non-Zoho site in a client shows the "Blocked by Zoho
+Profile Policy" banner with Open in Email (`shell::blocked`).
+
 ## Self-tests (test build only)
 
 Run the test app with its own home so nothing real is touched:

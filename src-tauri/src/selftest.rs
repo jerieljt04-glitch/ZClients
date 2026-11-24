@@ -1,0 +1,158 @@
+//! `ZCLIENTS_SELFTEST=isolation` / `isolation-check` (Test builds only): the
+//! plan's first quality rule. Two Zoho clients, Search and Email each open
+//! the same origin; each writes its own marker into a cookie, localStorage
+//! and IndexedDB; every profile must then read back only its own. The
+//! `-check` run (after a quit and relaunch) only reads, so persistence is
+//! checked too. Prints "ISOLATION PASS" or "ISOLATION FAIL …".
+
+use std::cell::RefCell;
+use std::rc::Rc;
+
+use tauri::AppHandle;
+use uuid::Uuid;
+use zclients::model::{GOOGLE_SEARCH_ID, MAIL_ID, Workspace};
+use zclients::{app, util, web};
+
+const URL: &str = "https://www.zoho.com/?zc-isolation=1";
+
+const WRITE: &str = r#"
+const m = MARK;
+document.cookie = `zc_iso=${m}; path=/; max-age=3600; secure; samesite=lax`;
+localStorage.setItem("zc_iso", m);
+await new Promise((ok, bad) => {
+  const r = indexedDB.open("zc_iso", 1);
+  r.onupgradeneeded = () => r.result.createObjectStore("s");
+  r.onerror = () => bad(r.error);
+  r.onsuccess = () => {
+    const tx = r.result.transaction("s", "readwrite");
+    tx.objectStore("s").put(m, "k");
+    tx.oncomplete = () => ok();
+    tx.onerror = () => bad(tx.error);
+  };
+});
+return "written";
+"#;
+
+const READ: &str = r#"
+const cookie = (document.cookie.match(/(?:^|; )zc_iso=([^;]*)/) || [])[1] || "";
+const local = localStorage.getItem("zc_iso") || "";
+const idb = await new Promise((ok) => {
+  const r = indexedDB.open("zc_iso", 1);
+  r.onupgradeneeded = () => r.result.createObjectStore("s");
+  r.onerror = () => ok("error");
+  r.onsuccess = () => {
+    try {
+      const g = r.result.transaction("s").objectStore("s").get("k");
+      g.onsuccess = () => ok(g.result || "");
+      g.onerror = () => ok("error");
+    } catch (e) { ok(""); }
+  };
+});
+return [cookie, local, idb].join("|");
+"#;
+
+struct Profile {
+    id: Uuid,
+    name: String,
+    ws: Option<Workspace>,
+    mark: String,
+    tab: Option<Uuid>,
+}
+
+fn find_tab(client: Uuid) -> Option<Uuid> {
+    app::store(|s| s.client(client).and_then(|c| c.tabs.iter().find(|t| t.url.as_deref() == Some(URL)).map(|t| t.id)))
+}
+
+pub fn isolation(app: AppHandle, write: bool) {
+    let profiles: Vec<Profile> = app::store(|s| {
+        let mut v: Vec<Profile> =
+            s.clients.iter().filter(|c| !c.is_system()).take(2).map(|c| Profile { id: c.id, name: c.name.clone(), ws: None, mark: String::new(), tab: None }).collect();
+        v.push(Profile { id: GOOGLE_SEARCH_ID, name: "Google Search".into(), ws: Some(Workspace::GoogleSearch), mark: String::new(), tab: None });
+        v.push(Profile { id: MAIL_ID, name: "Email".into(), ws: Some(Workspace::Mail), mark: String::new(), tab: None });
+        v
+    });
+    let mut profiles = profiles;
+    let mut stores = std::collections::HashSet::new();
+    for (i, p) in profiles.iter_mut().enumerate() {
+        let store = web::store_identifier(p.id, p.ws.unwrap_or(Workspace::Zoho));
+        stores.insert(store);
+        p.mark = format!("p{i}-{}", &store.simple().to_string()[..8]);
+        util::log(format!("ISOLATION profile {i} {} → store {store}", p.name));
+    }
+    let distinct = stores.len() == profiles.len();
+    util::log(format!("ISOLATION {} distinct data stores for {} profiles", stores.len(), profiles.len()));
+    let profiles = Rc::new(RefCell::new(profiles));
+    let n = profiles.borrow().len();
+
+    // One profile at a time comes to the front with its test tab (a web view
+    // exists only once a tab has been shown), then writes its marker.
+    for i in 0..n {
+        let ps = profiles.clone();
+        util::after(2.0 + 7.0 * i as f64, move || {
+            let (id, ws) = {
+                let p = &ps.borrow()[i];
+                (p.id, p.ws)
+            };
+            let tab = find_tab(id).or_else(|| {
+                if !write {
+                    return None;
+                }
+                app::mutate(app::ALL, |s| s.add_tab(id, Some(URL.into()), Some("Isolation test".into()), ws, true))
+            });
+            app::select_client(id);
+            if let Some(t) = tab {
+                app::select_tab(id, t);
+            }
+            ps.borrow_mut()[i].tab = tab;
+            util::log(format!("ISOLATION shown profile {i} tab {tab:?}"));
+        });
+        if write {
+            let ps = profiles.clone();
+            util::after(7.5 + 7.0 * i as f64, move || {
+                let (tab, mark) = {
+                    let p = &ps.borrow()[i];
+                    (p.tab, p.mark.clone())
+                };
+                let Some(tab) = tab else { return util::log(format!("ISOLATION FAIL profile {i}: no tab")) };
+                let js = WRITE.replace("MARK", &format!("{mark:?}"));
+                web::eval_in_tab_async(tab, &js, move |r| util::log(format!("ISOLATION write profile {i}: {r}")));
+            });
+        }
+    }
+
+    // Every profile reads back all three kinds of storage.
+    let results: Rc<RefCell<Vec<(usize, String)>>> = Rc::new(RefCell::new(vec![]));
+    let read_at = 2.0 + 7.0 * n as f64 + 1.0;
+    for i in 0..n {
+        let (ps, rs) = (profiles.clone(), results.clone());
+        util::after(read_at + 0.5 * i as f64, move || {
+            let Some(tab) = ps.borrow()[i].tab else {
+                rs.borrow_mut().push((i, "no tab".into()));
+                return;
+            };
+            let rs = rs.clone();
+            web::eval_in_tab_async(tab, READ, move |r| rs.borrow_mut().push((i, r)));
+        });
+    }
+    util::after(read_at + 0.5 * n as f64 + 3.0, move || {
+        let ps = profiles.borrow();
+        let mut failures = vec![];
+        if !distinct {
+            failures.push("two profiles share a data store".to_string());
+        }
+        for i in 0..n {
+            let got = results.borrow().iter().find(|(j, _)| *j == i).map(|(_, r)| r.clone()).unwrap_or_else(|| "no answer".into());
+            let want = format!("{0}|{0}|{0}", ps[i].mark);
+            util::log(format!("ISOLATION read profile {i} {}: {got}", ps[i].name));
+            if got != want {
+                failures.push(format!("profile {i} ({}) read {got:?}, expected {want:?}", ps[i].name));
+            }
+        }
+        if failures.is_empty() {
+            util::log(format!("ISOLATION PASS ({} profiles: cookie, localStorage, IndexedDB; {})", n, if write { "written and read" } else { "read after relaunch" }));
+        } else {
+            util::log(format!("ISOLATION FAIL {}", failures.join("; ")));
+        }
+        crate::finish_quit(&app);
+    });
+}
