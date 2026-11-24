@@ -184,8 +184,14 @@ fn menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
         .item(&item("move-tab-left", "Move Tab Left", Some("CmdOrCtrl+Ctrl+Alt+Left"))?)
         .item(&item("move-tab-right", "Move Tab Right", Some("CmdOrCtrl+Ctrl+Alt+Right"))?)
         .separator();
+    // ⌘1–8: the tabs of the client in front, like any browser (⌘9 = last
+    // tab, above). Clients by number moved to ⌥⌘1–8.
     for n in 1..=8 {
-        go = go.item(&item(&format!("client-{n}"), &format!("Client {n}"), Some(&format!("CmdOrCtrl+{n}")))?);
+        go = go.item(&item(&format!("tab-{n}"), &format!("Tab {n}"), Some(&format!("CmdOrCtrl+{n}")))?);
+    }
+    go = go.separator();
+    for n in 1..=8 {
+        go = go.item(&item(&format!("client-{n}"), &format!("Client {n}"), Some(&format!("CmdOrCtrl+Alt+{n}")))?);
     }
     let go = go.build()?;
     let window = SubmenuBuilder::new(app, "Window")
@@ -210,6 +216,9 @@ fn on_menu(app: &AppHandle, id: &str) {
         && let Some((verb, arg)) = rest.split_once(':')
     {
         return chrome::context_action(verb, arg);
+    }
+    if let Some(n) = id.strip_prefix("tab-").and_then(|n| n.parse::<usize>().ok()) {
+        return app::select_tab_index(n.saturating_sub(1));
     }
     if let Some(n) = id.strip_prefix("client-").and_then(|n| n.parse::<usize>().ok()) {
         return app::select_client_number(n);
