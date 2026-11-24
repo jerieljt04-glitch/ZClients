@@ -59,6 +59,7 @@ fn toggle_palette(app: &AppHandle) {
     }
     let _ = palette.set_focus();
     let _ = tauri::Emitter::emit_to(app, "palette", "palette://open", ());
+    util::log("KEYS palette shown");
 }
 
 pub fn hide_palette(app: &AppHandle) {
@@ -68,6 +69,7 @@ pub fn hide_palette(app: &AppHandle) {
     }
     let _ = palette.hide();
     let _ = main.set_focus();
+    util::log("KEYS palette hidden");
     // An idle palette costs a web process (~25 MB, Phase 0): close it after a minute.
     let a = app.clone();
     util::after(60.0, move || {
@@ -201,6 +203,9 @@ fn emit(app: &AppHandle, event: &str) {
 }
 
 fn on_menu(app: &AppHandle, id: &str) {
+    if util::is_test_build() && std::env::var("ZCLIENTS_SELFTEST").as_deref() == Ok("keys") {
+        util::log(format!("KEYS menu {id}"));
+    }
     if let Some(rest) = id.strip_prefix("ctx:")
         && let Some((verb, arg)) = rest.split_once(':')
     {
@@ -294,6 +299,7 @@ fn show_suggestions(app: AppHandle, x: f64, y: f64, width: f64, payload: serde_j
             let _ = window.set_position(LogicalPosition::new(pos.x as f64 / scale + x, pos.y as f64 / scale + y));
             let _ = window.set_size(tauri::LogicalSize::new(width, 300.0));
         }
+        util::log(format!("KEYS suggestions shown: {}", payload["items"].as_array().map_or(0, Vec::len)));
         let _ = tauri::Emitter::emit_to(&a, "suggest", "suggest://items", payload);
         // Ordered in as a child, never made key: typing stays in the address field.
         if let (Some(m), Some(w)) = (ns_window(&main), ns_window(&window))
@@ -512,6 +518,7 @@ fn main() {
                     Ok("chrome") => selftest(app.handle().clone()),
                     Ok("isolation") => selftest::isolation(app.handle().clone(), true),
                     Ok("isolation-check") => selftest::isolation(app.handle().clone(), false),
+                    Ok("keys") => selftest::keys(),
                     _ => {}
                 }
             }

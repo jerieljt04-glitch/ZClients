@@ -24,6 +24,16 @@ export function App() {
       const r = content.getBoundingClientRect();
       ipc.setContentRect({ x: r.left, y: r.top, width: r.width, height: r.height });
     };
+    // ⌃Tab / ⌃⇧Tab: the chrome's own web view keeps them from the menu when
+    // it has the keyboard (the page's web view does not), so catch them here.
+    const ctrlTab = (e: KeyboardEvent) => {
+      if (e.ctrlKey && e.key === "Tab" && !e.metaKey && !e.altKey) {
+        e.preventDefault();
+        ipc.navigate(e.shiftKey ? "prev-tab" : "next-tab");
+      }
+    };
+    window.addEventListener("keydown", ctrlTab, true);
+    onCleanup(() => window.removeEventListener("keydown", ctrlTab, true));
     const ro = new ResizeObserver(send);
     ro.observe(content);
     window.addEventListener("resize", send);

@@ -156,3 +156,34 @@ pub fn isolation(app: AppHandle, write: bool) {
         crate::finish_quit(&app);
     });
 }
+
+/// `ZCLIENTS_SELFTEST=keys`: real keystrokes are sent from outside (System
+/// Events); this logs every change of the window's state so the script can
+/// check each key's effect. Menu commands are logged by `on_menu`.
+pub fn keys() {
+    use std::cell::Cell;
+    thread_local! {
+        static LAST: RefCell<String> = const { RefCell::new(String::new()) };
+        static N: Cell<u32> = const { Cell::new(0) };
+    }
+    fn tick() {
+        let s = serde_json::to_value(crate::chrome::snapshot()).unwrap_or_default();
+        let line = format!(
+            "profile={} tabs={} activeTab={} content={} address={}",
+            s["activeProfileId"].as_str().map(|p| &p[..8]).unwrap_or("-"),
+            s["tabs"].as_array().map_or(0, Vec::len),
+            s["activeTabId"].as_str().map(|p| &p[..8]).unwrap_or("-"),
+            s["content"]["kind"],
+            s["address"]
+        );
+        if LAST.with_borrow(|l| *l != line) {
+            util::log(format!("KEYS state {line}"));
+            LAST.with_borrow_mut(|l| *l = line);
+        }
+        if N.get() < 600 {
+            N.set(N.get() + 1);
+            util::after(0.25, tick);
+        }
+    }
+    util::after(1.0, tick);
+}

@@ -502,17 +502,25 @@ pub fn new_tab(app: AppHandle) -> Result<(), String> {
 /// Typed text: the core normalises it, searches, and applies every policy rule.
 #[tauri::command]
 pub fn submit_address(app: AppHandle, text: String) -> Result<(), String> {
+    if util::is_test_build() {
+        util::log(format!("KEYS address submitted: {text}"));
+    }
     on_main(&app, move || app::address_entered(&text))
 }
 
 #[tauri::command]
 pub fn navigate(app: AppHandle, action: String) -> Result<(), String> {
+    if util::is_test_build() && std::env::var("ZCLIENTS_SELFTEST").as_deref() == Ok("keys") {
+        util::log(format!("KEYS chrome {action}"));
+    }
     on_main(&app, move || match action.as_str() {
         "back" => web::go_back(),
         "forward" => web::go_forward(),
         "reload" => web::reload(false),
         "stop" => web::stop(),
         "home" => app::go_home(),
+        "next-tab" => app::cycle_tab(1),
+        "prev-tab" => app::cycle_tab(-1),
         _ => {}
     })
 }
