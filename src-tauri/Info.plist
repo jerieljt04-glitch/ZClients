@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- Merged into the bundle's Info.plist by Tauri. The same keys as the native
+     app's (scripts/bundle.sh): without the two usage strings macOS refuses
+     the camera and microphone (Meet, Zoho Meeting, Cliq); without the two
+     termination keys macOS could end the app without its quit step. -->
+<plist version="1.0">
+<dict>
+  <key>NSCameraUsageDescription</key><string>ZClients uses the camera when Google Meet, Zoho Meeting or Cliq — or a site you allow — asks for it.</string>
+  <key>NSMicrophoneUsageDescription</key><string>ZClients uses the microphone when Google Meet, Zoho Meeting or Cliq — or a site you allow — asks for it.</string>
+  <key>NSSupportsAutomaticTermination</key><false/>
+  <key>NSSupportsSuddenTermination</key><false/>
+  <key>LSApplicationCategoryType</key><string>public.app-category.business</string>
+</dict>
+</plist>

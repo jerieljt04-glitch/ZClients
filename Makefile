@@ -6,6 +6,8 @@
 #   make test-app     "ZClients 3 Test" (Tauri + SolidJS window), universal, ad-hoc signed
 #   make selftest-3   run the 3.0 self-tests (chrome, isolation, isolation-check) on a scratch home
 #   make dev          the 3.0 chrome with hot reload (Vite) — Test data only
+#   make app3         3.0 for the REAL profiles (bundle id com.zport.swift), local identity; not installed
+#   make install3     back up, then install app3's build over /Applications/ZClients.app (asks first)
 #
 # Later phases add: sidecar (Go, Phase 4), pdf (PDFium → WASM, Phase 3).
 
@@ -14,8 +16,11 @@ UI    := ui
 HOST  := src-tauri
 TAURI := $(UI)/node_modules/.bin/tauri
 APP3  := $(HOST)/target/universal-apple-darwin/release/bundle/macos/ZClients 3 Test.app
+REAL3 := $(HOST)/target/universal-apple-darwin/release/bundle/macos/ZClients.app
+SIGN_IDENTITY := ZClients Local Signer
+SIGN_KEYCHAIN := $(HOME)/Library/Keychains/zclients-codesign.keychain-db
 
-.PHONY: check native native-test ui bindings host-check test-app selftest-3 dev clean-3
+.PHONY: check native native-test ui bindings host-check test-app selftest-3 dev clean-3 app3 install3
 
 $(UI)/node_modules: $(UI)/package-lock.json
 	cd $(UI) && npm ci --no-audit --no-fund
@@ -58,3 +63,28 @@ dev: $(UI)/node_modules
 
 clean-3:
 	rm -rf $(UI)/dist $(HOST)/target
+
+## 3.0 with the real bundle id: it opens the real profiles, so it is signed
+## with the same local identity as 2.x (camera grants, Keychain vault).
+app3: ui
+	cd $(HOST) && ../$(TAURI) build --target universal-apple-darwin --bundles app --config tauri.real.conf.json
+	xattr -cr "$(REAL3)"
+	codesign --force --options runtime --timestamp=none --identifier com.zport.swift \
+	  --entitlements ZClients.entitlements --keychain "$(SIGN_KEYCHAIN)" --sign "$(SIGN_IDENTITY)" "$(REAL3)"
+	scripts/verify-signature.sh "$(REAL3)" com.zport.swift
+	@echo "Built $(REAL3) (not installed). Install with: make install3"
+
+## Keeps the installed app and the profile files, then installs (asks first).
+install3:
+	@test -d "$(REAL3)" || { echo "build it first: make app3"; exit 1; }
+	@! pgrep -x ZClients >/dev/null || { echo "ZClients is running: quit it (⌘Q) first"; exit 1; }
+	@read -r -p "Replace /Applications/ZClients.app with 3.0? [y/N] " a; [[ "$$a" =~ ^[Yy]$$ ]] || { echo "Not installed."; exit 1; }
+	@OLD=$$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" /Applications/ZClients.app/Contents/Info.plist 2>/dev/null || echo unknown); \
+	  mkdir -p backup; [ -d "backup/ZClients-$$OLD.app" ] || ditto /Applications/ZClients.app "backup/ZClients-$$OLD.app"; \
+	  D="backup/data-before-3.0-$$(date +%Y%m%d-%H%M%S)"; mkdir -p "$$D"; chmod 700 "$$D"; \
+	  cp -p "$(HOME)/Library/Application Support/ZPortSwift/"{clients.json,settings.json,zclients.sqlite3} "$$D/" 2>/dev/null; \
+	  echo "Kept backup/ZClients-$$OLD.app and $$D"
+	rm -rf /Applications/ZClients.app
+	ditto --norsrc "$(REAL3)" /Applications/ZClients.app
+	scripts/verify-signature.sh /Applications/ZClients.app com.zport.swift
+	@echo "Installed 3.0. Back to 2.x: quit, then ditto backup/ZClients-<version>.app /Applications/ZClients.app"
