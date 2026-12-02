@@ -881,8 +881,10 @@ impl Store {
 
     pub fn close_tab(&mut self, client_id: Uuid, tab_id: Uuid) -> Vec<Effect> {
         if !self.can_close_tab(client_id, tab_id) {
-            // The Search workspace keeps its last search tab.
-            if let Some(c) = self.client_mut(client_id) {
+            // The Search workspace keeps its last search tab and shows it.
+            // A tab that is not this client's (another profile's, or one
+            // already closed) changes nothing.
+            if let Some(c) = self.client_mut(client_id).filter(|c| c.tabs.iter().any(|t| t.id == tab_id)) {
                 c.active_tab_id = Some(tab_id);
             }
             return vec![];
@@ -1477,6 +1479,34 @@ mod tests {
         assert!(!store.can_close_tab(GOOGLE_SEARCH_ID, tab));
         assert!(store.close_tab(GOOGLE_SEARCH_ID, tab).is_empty());
         assert_eq!(store.client(GOOGLE_SEARCH_ID).unwrap().tabs.len(), 1);
+    }
+
+    #[test]
+    fn closing_another_profiles_tab_changes_neither_profile() {
+        let mut store = Store::default();
+        let a = store.add_client("Acme", "#123", None);
+        let b = store.add_client("Beta", "#456", None);
+        let a_tab = store.client(a).unwrap().tabs[0].id;
+        let b_tab = store.add_tab(b, Some("https://crm.zoho.com".into()), None, None, true).unwrap();
+        let before = store.to_json();
+        assert!(store.close_tab(a, b_tab).is_empty(), "Beta's tab named under Acme");
+        assert_eq!(store.client(a).unwrap().active_tab_id, Some(a_tab), "Acme still shows its own tab");
+        assert!(store.client(b).unwrap().tabs.iter().any(|t| t.id == b_tab), "Beta keeps its tab");
+        assert_eq!(store.to_json(), before, "nothing changed");
+        assert!(store.close_tab(Uuid::new_v4(), b_tab).is_empty(), "an unknown profile");
+        assert_eq!(store.to_json(), before);
+    }
+
+    #[test]
+    fn closing_a_tab_twice_keeps_a_real_active_tab() {
+        let mut store = Store::default();
+        let id = store.add_client("Acme", "#123", None);
+        let first = store.client(id).unwrap().tabs[0].id;
+        let second = store.add_tab(id, Some("https://crm.zoho.com".into()), None, None, true).unwrap();
+        assert!(!store.close_tab(id, second).is_empty());
+        assert!(store.close_tab(id, second).is_empty(), "a double click on × sends the close again");
+        assert_eq!(store.client(id).unwrap().active_tab_id, Some(first));
+        assert_eq!(store.client(id).unwrap().active_index(), Some(0));
     }
 
     #[test]
