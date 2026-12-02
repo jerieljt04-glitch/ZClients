@@ -35,8 +35,7 @@ define_class!(
             ui::build();
             app::start_background_work();
             selftest::start();
-            #[allow(deprecated)]
-            app.activateIgnoringOtherApps(true);
+            app.activate();
         }
 
         // A recent snapshot of every session and tab for an abrupt quit to
