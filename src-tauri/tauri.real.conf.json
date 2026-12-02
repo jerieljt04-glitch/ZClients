@@ -2,6 +2,6 @@
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "ZClients",
   "mainBinaryName": "ZClients",
-  "version": "3.0.3",
+  "version": "3.0.4",
   "identifier": "com.zport.swift"
 }
