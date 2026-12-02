@@ -5,8 +5,6 @@
 //! pressed for that row, and the window keeps nothing once it is closed.
 
 use std::cell::RefCell;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicU8, Ordering};
 
 use block2::RcBlock;
 use objc2::rc::Retained;
@@ -15,7 +13,7 @@ use objc2::{MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{
     NSAccessibility, NSBackingStoreType, NSButton, NSPasteboard, NSScrollView, NSSecureTextField, NSTextField, NSView, NSWindow, NSWindowDelegate, NSWindowStyleMask,
 };
-use objc2_foundation::{NSError, NSNotification, NSObject, NSObjectProtocol, NSPoint, NSRect, NSSize, NSTimer};
+use objc2_foundation::{NSError, NSNotification, NSObject, NSObjectProtocol, NSPoint, NSRect, NSSize};
 use uuid::Uuid;
 
 use crate::{app, keychain, theme, util, web};
@@ -62,9 +60,9 @@ thread_local! {
     static WINDOW: RefCell<Option<Retained<NSWindow>>> = const { RefCell::new(None) };
     static ROWS: RefCell<Vec<Row>> = const { RefCell::new(Vec::new()) };
     static ACTIONS: RefCell<Option<Retained<LoginsActions>>> = const { RefCell::new(None) };
-    /// The authentication in progress: its LAContext and the timer waiting
-    /// for macOS's answer (which arrives on another thread).
-    static PENDING: RefCell<Option<(Retained<AnyObject>, Retained<NSTimer>)>> = const { RefCell::new(None) };
+    /// The authentication in progress: its LAContext (kept alive until
+    /// macOS answers) and what to do with the answer.
+    static PENDING: RefCell<Option<Pending>> = const { RefCell::new(None) };
 }
 
 define_class!(
@@ -191,14 +189,22 @@ unsafe extern "C" {}
 /// Mac's login password.
 const LA_POLICY_DEVICE_OWNER: isize = 2;
 
-const WAITING: u8 = 0;
-const PASSED: u8 = 1;
-const FAILED: u8 = 2;
+type Pending = (Retained<AnyObject>, Box<dyn FnOnce(bool)>);
 
 /// Touch ID or the Mac's password, through LocalAuthentication. `done` runs
 /// on the main thread. A Mac with no login password at all cannot be
 /// asked; then there is nothing to check against, and the answer is yes.
 fn authenticate(reason: &str, done: impl FnOnce(bool) + 'static) {
+    evaluate(reason, true, done);
+}
+
+/// Self-tests: the same path with no prompt allowed, so macOS answers "no"
+/// at once, on its own queue, as a real answer arrives.
+pub fn authenticate_without_prompt_for_test(done: impl FnOnce(bool) + 'static) {
+    evaluate("check the self-test", false, done);
+}
+
+fn evaluate(reason: &str, may_prompt: bool, done: impl FnOnce(bool) + 'static) {
     let Some(class) = AnyClass::get(c"LAContext") else {
         util::log("LocalAuthentication is not available");
         return done(false);
@@ -209,30 +215,26 @@ fn authenticate(reason: &str, done: impl FnOnce(bool) + 'static) {
         util::log("saved logins: no device-owner authentication on this Mac; opening without it");
         return done(true);
     }
-    let result = Arc::new(AtomicU8::new(WAITING));
-    let answer = result.clone();
-    // Called by LocalAuthentication on its own queue: it only stores the answer.
-    let reply = RcBlock::new(move |ok: Bool, _error: *mut NSError| {
-        answer.store(if ok.as_bool() { PASSED } else { FAILED }, Ordering::SeqCst);
+    if !may_prompt {
+        unsafe {
+            let _: () = msg_send![&*context, setInteractionNotAllowed: Bool::YES];
+        }
+    }
+    PENDING.with_borrow_mut(|p| *p = Some((context.clone(), Box::new(done))));
+    // Called by LocalAuthentication on its own queue: the answer goes to the
+    // main thread, which runs `done` once (no timer waiting for it).
+    let reply = RcBlock::new(|ok: Bool, _error: *mut NSError| {
+        let ok = ok.as_bool();
+        util::on_main(move || {
+            if let Some((_, done)) = PENDING.with_borrow_mut(Option::take) {
+                done(ok);
+            }
+        });
     });
     let reason = util::ns(reason);
     unsafe {
         let _: () = msg_send![&*context, evaluatePolicy: LA_POLICY_DEVICE_OWNER, localizedReason: &*reason, reply: &*reply];
     }
-    let done = RefCell::new(Some(done));
-    let timer = util::every(0.1, move || {
-        let state = result.load(Ordering::SeqCst);
-        if state == WAITING {
-            return;
-        }
-        if let Some((_, timer)) = PENDING.with_borrow_mut(Option::take) {
-            timer.invalidate();
-        }
-        if let Some(done) = done.borrow_mut().take() {
-            done(state == PASSED);
-        }
-    });
-    PENDING.with_borrow_mut(|p| *p = Some((context, timer)));
 }
 
 /// Real clients in sidebar order, with their saved login if any.

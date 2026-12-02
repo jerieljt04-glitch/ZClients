@@ -791,7 +791,14 @@ fn logins_test() {
         let saved: Vec<String> = ids.iter().map(|id| crate::keychain::read_login(*id).map(|l| format!("{} / {}", l.email, l.password)).unwrap_or_else(|| "none".into())).collect();
         util::log(format!("SELFTEST LOGINS after Save: {}; vault now {saved:?}", crate::logins::describe_for_test()));
     });
-    util::after(5.0, || {
+    util::after(4.5, || {
+        // macOS answers on its own queue; the answer must reach the main
+        // thread once, with nothing polling for it.
+        crate::logins::authenticate_without_prompt_for_test(|ok| {
+            util::log(format!("SELFTEST LOGINS authentication answered: ok={ok} on main thread={} (want false, true)", MainThreadMarker::new().is_some()));
+        });
+    });
+    util::after(6.0, || {
         util::log("SELFTEST done");
         app::quit_without_asking();
     });
