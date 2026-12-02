@@ -11,8 +11,15 @@ jobs:
         with:
           components: rustfmt, clippy
           targets: aarch64-apple-darwin, x86_64-apple-darwin
+      # The 3.0 chrome (ui/) is type-checked and built by make check.
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: ui/package-lock.json
       - run: cargo install --locked cargo-audit cargo-deny
-      - run: scripts/check.sh
+      # Every gate: scripts/check.sh plus the 3.0 host, chrome and IPC bindings.
+      - run: make check
       - name: Test app builds and is signed as the test identity
         run: ./build.sh --test
   # Releases run scripts/release.sh on a protected environment whose secrets

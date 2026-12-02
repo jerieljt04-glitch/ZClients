@@ -17,6 +17,9 @@ ignore = true
 [bans]
 multiple-versions = "warn"
 wildcards = "deny"
+# The 3.0 host (src-tauri, publish = false) uses the core as a path
+# dependency, which has no version. Registry and git wildcards stay denied.
+allow-wildcard-paths = true
 
 [sources]
 unknown-registry = "deny"

@@ -110,7 +110,7 @@ The 401/403/400 trio in section 6 becomes:
 Pure logic gets unit tests (`policy`, `session`, `db`, `model`, …) and, where useful, property tests in `src/proptests.rs`. WebKit/AppKit behaviour is verified with `ZCLIENTS_SELFTEST=<mode>` on the Test app with a scratch `HOME` (modes in `docs/TESTING.md`). Keyboard behaviour is verified with real keystrokes, not synthesized events. Never pass a check by adding `#[allow(...)]`, `#[ignore]`, `// @ts-ignore` or `as any`.
 
 ### Definition of Done for ZClients
-- `make check` must pass. It runs the chrome typecheck and build, the 3.0 host `cargo fmt --check` + `clippy -D warnings`, the IPC-bindings freshness check, and then `scripts/check.sh`. That script runs rustfmt, clippy `--all-targets -D warnings`, `cargo test`, property tests, `cargo audit`, `cargo deny`, the universal release build, and Miri when nightly is installed.
+- `make check` must pass. It runs the chrome typecheck and build; the 3.0 host's `cargo fmt --check`, `clippy --all-targets -D warnings` and `cargo deny check`; the host's tests with the IPC-bindings freshness check; and then `scripts/check.sh`. CI runs the same `make check`. That script runs rustfmt, clippy `--all-targets -D warnings`, `cargo test`, property tests, `cargo audit`, `cargo deny`, the universal release build, and Miri when nightly is installed.
 - If the 3.0 host or chrome changed, also run `make selftest-3`.
 - If native behaviour changed, also build `./build.sh --test` and run the relevant self-test mode.
 - Report which of these ran and their result. If one could not run, say so; never report done on a skipped gate.

@@ -35,8 +35,11 @@ bindings:
 	git diff --exit-code -- $(UI)/src/bindings || { echo "ui/src/bindings was stale: commit the regenerated files"; exit 1; }
 	test -z "$$(git ls-files --others --exclude-standard -- $(UI)/src/bindings)" || { echo "new files in ui/src/bindings: commit them"; exit 1; }
 
+## The 3.0 host has its own lock file, so its dependencies get their own
+## cargo-deny pass (advisories, licenses, bans, sources; deny.toml).
 host-check: ui
-	cd $(HOST) && cargo fmt --check && cargo clippy --locked -- -D warnings
+	cd $(HOST) && cargo fmt --check && cargo clippy --locked --all-targets -- -D warnings
+	cd $(HOST) && cargo deny --config ../deny.toml check
 
 check: host-check bindings
 	scripts/check.sh
