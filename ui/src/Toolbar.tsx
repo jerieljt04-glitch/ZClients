@@ -1,4 +1,4 @@
-import { createEffect, createMemo, createSignal, on, onCleanup, onMount, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, on, onCleanup, onMount, Show, type JSX } from "solid-js";
 import { listen } from "@tauri-apps/api/event";
 import { state } from "./store";
 import { ipc } from "./ipc";
@@ -6,7 +6,7 @@ import { Badge } from "./Sidebar";
 import type { Suggestion } from "./types";
 import { looksLikeAddress, matches, pick, query, setPick, setQuery } from "./query";
 
-function IconButton(props: { label: string; disabled?: boolean; onClick: () => void; children: any }) {
+function IconButton(props: { label: string; disabled?: boolean; onClick: () => void; children: JSX.Element }) {
   return (
     <button
       class="grid h-7 w-7 place-items-center rounded-md text-[15px] text-neutral-600 hover:bg-black/5 disabled:opacity-30 dark:text-neutral-300 dark:hover:bg-white/10"
