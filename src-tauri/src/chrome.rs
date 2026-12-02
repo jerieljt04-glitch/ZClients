@@ -569,16 +569,35 @@ pub fn navigate(app: AppHandle, action: String) -> Result<(), String> {
     if util::is_test_build() && std::env::var("ZCLIENTS_SELFTEST").as_deref() == Ok("keys") {
         util::log(format!("KEYS chrome {action}"));
     }
-    on_main(&app, move || match action.as_str() {
-        "back" => web::go_back(),
-        "forward" => web::go_forward(),
-        "reload" => web::reload(false),
-        "stop" => web::stop(),
-        "home" => app::go_home(),
-        "next-tab" => app::cycle_tab(1),
-        "prev-tab" => app::cycle_tab(-1),
-        _ => {}
+    let go = navigation(&action)?;
+    on_main(&app, go)
+}
+
+/// What a toolbar/keyboard navigation action does; an unknown one is refused.
+fn navigation(action: &str) -> Result<fn(), String> {
+    Ok(match action {
+        "back" => web::go_back,
+        "forward" => web::go_forward,
+        "reload" => || web::reload(false),
+        "stop" => web::stop,
+        "home" => app::go_home,
+        "next-tab" => || app::cycle_tab(1),
+        "prev-tab" => || app::cycle_tab(-1),
+        _ => return Err(unknown_action(action)),
     })
+}
+
+/// What the error screen's buttons send (see `button`); "dismiss" only clears the error.
+const ERROR_ACTIONS: &[&str] = &["tryAgain", "closeTab", "openInEmail", "dismiss"];
+const DOWNLOAD_ACTIONS: &[&str] = &["cancel", "retry", "open", "reveal", "clear"];
+
+/// The chrome may only ask for an action the command knows.
+fn check_action(action: &str, known: &[&str]) -> Result<(), String> {
+    if known.contains(&action) { Ok(()) } else { Err(unknown_action(action)) }
+}
+
+fn unknown_action(action: &str) -> String {
+    format!("unknown action: {action}")
 }
 
 #[tauri::command]
@@ -607,6 +626,8 @@ pub fn open_mail_provider(app: AppHandle, url: String) -> Result<(), String> {
 #[tauri::command]
 pub fn error_action(app: AppHandle, tab_id: String, action: String) -> Result<(), String> {
     let tab = parse_id(&tab_id)?;
+    // Checked before the tab's error is taken: a bad request leaves it shown.
+    check_action(&action, ERROR_ACTIONS)?;
     on_main(&app, move || {
         let error = HOST.with_borrow_mut(|h| h.errors.remove(&tab));
         let url = error.as_ref().and_then(|(_, u)| u.as_deref()).and_then(policy::parse);
@@ -622,6 +643,7 @@ pub fn error_action(app: AppHandle, tab_id: String, action: String) -> Result<()
                     app::open_in_mail(u);
                 }
             }
+            "dismiss" => {}
             _ => {}
         }
         zclients::shell::refresh(app::ALL);
@@ -810,6 +832,7 @@ pub fn downloads(app: AppHandle) -> Result<Vec<DownloadView>, String> {
 #[tauri::command]
 pub fn download_action(app: AppHandle, key: usize, action: String) -> Result<(), String> {
     use zclients::downloads;
+    check_action(&action, DOWNLOAD_ACTIONS)?;
     on_main(&app, move || match action.as_str() {
         "cancel" => {
             downloads::cancel(key);
@@ -979,4 +1002,56 @@ pub fn suggestions(app: AppHandle, text: String) -> Result<Vec<Suggestion>, Stri
         out.push(Suggestion { title: format!("Search Google for “{t}”"), detail: "Google Search".into(), input: t.to_string(), color: None });
         out
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_navigation_action_is_known() {
+        for a in ["back", "forward", "reload", "stop", "home", "next-tab", "prev-tab"] {
+            assert!(navigation(a).is_ok(), "{a}");
+        }
+    }
+
+    #[test]
+    fn unknown_or_malformed_actions_are_refused() {
+        for a in ["", "Back", "back ", "eval", "reload\0", "tryAgain"] {
+            assert_eq!(navigation(a).err(), Some(format!("unknown action: {a}")), "{a:?}");
+        }
+        for a in ["", "TryAgain", "close", "openInEmail;", "cancel"] {
+            assert!(check_action(a, ERROR_ACTIONS).is_err(), "{a:?} is not an error-page action");
+        }
+        for a in ["", "Cancel", "delete", "open ", "tryAgain"] {
+            assert!(check_action(a, DOWNLOAD_ACTIONS).is_err(), "{a:?} is not a download action");
+        }
+    }
+
+    #[test]
+    fn known_actions_pass() {
+        for a in ERROR_ACTIONS.iter().chain(DOWNLOAD_ACTIONS) {
+            let list = if ERROR_ACTIONS.contains(a) { ERROR_ACTIONS } else { DOWNLOAD_ACTIONS };
+            assert_eq!(check_action(a, list), Ok(()), "{a}");
+        }
+    }
+
+    #[test]
+    fn every_error_button_is_an_accepted_action() {
+        use zclients::ui::ErrorAction as A;
+        for a in [A::TryAgain, A::OpenInBrowser, A::Redownload, A::CloseTab, A::Dismiss] {
+            let b = button(a);
+            assert_eq!(check_action(b.action, ERROR_ACTIONS), Ok(()), "{}", b.action);
+        }
+    }
+
+    #[test]
+    fn ids_must_be_real_uuids() {
+        let id = Uuid::new_v4();
+        assert_eq!(parse_id(&id.to_string()), Ok(id));
+        assert_eq!(parse_id(&id.to_string().to_uppercase()), Ok(id), "clients.json ids are upper case");
+        for bad in ["", "1", "not-an-id", "../clients.json", "' OR 1=1 --"] {
+            assert!(parse_id(bad).is_err(), "{bad:?}");
+        }
+    }
 }
