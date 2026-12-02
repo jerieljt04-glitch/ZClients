@@ -455,7 +455,6 @@ pub fn load_settings(conn: &Connection) -> rusqlite::Result<Option<(Settings, Ve
 // screens that use them.
 // ---------------------------------------------------------------------------
 
-#[allow(dead_code)] // read by the 3.0 chrome
 #[derive(Debug, Clone, PartialEq)]
 pub struct Bookmark {
     pub id: Uuid,
@@ -463,7 +462,6 @@ pub struct Bookmark {
     pub title: String,
 }
 
-#[allow(dead_code)] // used by the 3.0 chrome
 pub fn add_bookmark(conn: &Connection, profile: Uuid, url: &str, title: &str) -> rusqlite::Result<Uuid> {
     let id = Uuid::new_v4();
     conn.execute(
@@ -474,18 +472,17 @@ pub fn add_bookmark(conn: &Connection, profile: Uuid, url: &str, title: &str) ->
     Ok(id)
 }
 
-#[allow(dead_code)] // used by the 3.0 chrome
 pub fn bookmarks(conn: &Connection, profile: Uuid) -> rusqlite::Result<Vec<Bookmark>> {
     let mut q = conn.prepare("SELECT id, url, title FROM bookmarks WHERE profile_id = ?1 ORDER BY position")?;
     q.query_map([uid(profile)], |r| Ok(Bookmark { id: parse_uid(&r.get::<_, String>(0)?)?, url: r.get(1)?, title: r.get(2)? }))?.collect()
 }
 
-#[allow(dead_code)] // used by the 3.0 chrome
-pub fn remove_bookmark(conn: &Connection, id: Uuid) -> rusqlite::Result<bool> {
-    Ok(conn.execute("DELETE FROM bookmarks WHERE id = ?1", [uid(id)])? > 0)
+/// Remove `profile`'s bookmark `id`. Another profile's bookmark is never
+/// touched, whatever id the caller passes.
+pub fn remove_bookmark(conn: &Connection, profile: Uuid, id: Uuid) -> rusqlite::Result<bool> {
+    Ok(conn.execute("DELETE FROM bookmarks WHERE id = ?1 AND profile_id = ?2", [uid(id), uid(profile)])? > 0)
 }
 
-#[allow(dead_code)] // read by the 3.0 chrome
 #[derive(Debug, Clone, PartialEq)]
 pub struct RecentFile {
     pub path: String,
@@ -496,7 +493,6 @@ pub struct RecentFile {
 
 /// Remember an opened file (most recent first; the same path moves to the
 /// top; only the newest `RECENT_LIMIT` are kept).
-#[allow(dead_code)] // used by the 3.0 chrome
 pub fn add_recent_file(conn: &mut Connection, f: &RecentFile) -> rusqlite::Result<()> {
     let tx = conn.transaction()?;
     tx.execute("DELETE FROM recent_files WHERE path = ?1", [&f.path])?;
@@ -513,7 +509,6 @@ pub fn add_recent_file(conn: &mut Connection, f: &RecentFile) -> rusqlite::Resul
     tx.commit()
 }
 
-#[allow(dead_code)] // used by the 3.0 chrome
 pub fn recent_files(conn: &Connection, limit: i64) -> rusqlite::Result<Vec<RecentFile>> {
     let mut q = conn.prepare("SELECT path, kind, profile_id, source_url FROM recent_files ORDER BY opened_at DESC, rowid DESC LIMIT ?1")?;
     q.query_map([limit], |r| {
@@ -751,10 +746,24 @@ mod tests {
         let a = add_bookmark(&c, p, "https://crm.zoho.eu/", "CRM").unwrap();
         add_bookmark(&c, p, "https://books.zoho.eu/", "Books").unwrap();
         assert_eq!(bookmarks(&c, p).unwrap().iter().map(|b| b.title.as_str()).collect::<Vec<_>>(), ["CRM", "Books"]);
-        assert!(remove_bookmark(&c, a).unwrap());
-        assert!(!remove_bookmark(&c, a).unwrap());
+        assert!(remove_bookmark(&c, p, a).unwrap());
+        assert!(!remove_bookmark(&c, p, a).unwrap());
         assert_eq!(bookmarks(&c, p).unwrap().len(), 1);
         assert!(add_bookmark(&c, Uuid::new_v4(), "https://x.zoho.com/", "X").is_err(), "a bookmark needs a real profile");
+    }
+
+    #[test]
+    fn a_bookmark_is_only_removed_by_its_own_profile() {
+        let mut c = open_memory();
+        let s = sample();
+        save_store(&mut c, &StoreSnapshot::of(&s), &s.to_json()).unwrap();
+        let (owner, other) = (s.clients[2].id, s.clients[3].id);
+        let b = add_bookmark(&c, owner, "https://crm.zoho.eu/", "CRM").unwrap();
+        assert!(!remove_bookmark(&c, other, b).unwrap(), "another profile cannot remove it");
+        assert!(!remove_bookmark(&c, Uuid::new_v4(), b).unwrap(), "nor can an unknown profile");
+        assert_eq!(bookmarks(&c, owner).unwrap().len(), 1, "still there");
+        assert!(remove_bookmark(&c, owner, b).unwrap());
+        assert!(bookmarks(&c, owner).unwrap().is_empty());
     }
 
     #[test]
