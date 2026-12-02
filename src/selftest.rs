@@ -1573,6 +1573,7 @@ fn parity_test() {
 
 const PRINT_PAGE: &str = r#"<!doctype html><meta charset=utf-8><title>Print</title>
 <button id=b style="position:fixed;top:120px;left:40px;width:160px;height:40px" onclick="window.print()">Print</button>
+<input id=file type=file style="position:fixed;top:60px;left:40px;width:200px;height:30px" onchange="document.title='file chosen'" oncancel="document.title='chooser cancelled'">
 <h1 style="margin-top:200px">Printable report</h1>
 <iframe id=f style="width:300px;height:100px" srcdoc="<p>Frame to print</p>"></iframe>"#;
 
@@ -1592,6 +1593,20 @@ fn take_print_sheet(label: &str) {
     }
 }
 
+/// The file chooser opened by a page's file field: logged with whether the
+/// app is modal, then cancelled.
+fn take_chooser_sheet() {
+    let mtm = MainThreadMarker::new().unwrap();
+    let app = NSApplication::sharedApplication(mtm);
+    let window = app.mainWindow().or_else(|| app.windows().iter().find(|w| w.isVisible()));
+    let sheet = window.as_ref().and_then(|w| w.attachedSheet());
+    let class = sheet.as_ref().map(|s| s.class().name().to_string_lossy().into_owned());
+    util::log(format!("SELFTEST CHOOSER sheet={class:?} app modal={} (want a sheet, app not modal)", app.modalWindow().is_some()));
+    if let (Some(w), Some(s)) = (window, sheet) {
+        w.endSheet_returnCode(&s, objc2_app_kit::NSModalResponseCancel);
+    }
+}
+
 /// `ZCLIENTS_SELFTEST=print`: window.print() from a page's Print button
 /// and from an iframe shows the print panel as a sheet (then cancelled).
 fn print_test() {
@@ -1604,7 +1619,12 @@ fn print_test() {
     util::after(13.0, || take_print_sheet("Print button (window.print)"));
     util::after(15.0, || eval_log("PRINT iframe", "(() => { document.getElementById('f').contentWindow.print(); return 'iframe print called'; })()"));
     util::after(17.0, || take_print_sheet("iframe print"));
-    util::after(19.0, || {
+    // A file field: the chooser is a sheet on the window (the app is not
+    // modal meanwhile) and, once cancelled, the page gets its answer.
+    util::after(19.0, || click_page(100.0, 75.0, NSEventModifierFlags::empty()));
+    util::after(21.0, take_chooser_sheet);
+    util::after(23.0, || eval_log("CHOOSER page after cancel", "document.title"));
+    util::after(25.0, || {
         util::log("SELFTEST done");
         app::quit_without_asking();
     });

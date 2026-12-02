@@ -780,20 +780,22 @@ define_class!(
             // is in. WebKit waits; the app does not.
             if let Some(u) = self.pending_main_frame_url(unsafe { action.targetFrame() }.map(|f| unsafe { f.isMainFrame() }).unwrap_or(true), unsafe { action.request() }.URL()) {
                 let (me, web, action, handler) = (self.retain(), web.retain(), action.retain(), handler.copy());
-                policy::when_zoho_known(&u, move || handler.call((me.action_policy(&web, &action),)));
+                policy::when_zoho_known(&u, move || me.action_policy(&web, &action).then(move |p| handler.call((p,))));
                 return;
             }
-            handler.call((self.action_policy(web, action),));
+            let handler = handler.copy();
+            self.action_policy(web, action).then(move |p| handler.call((p,)));
         }
 
         #[unsafe(method(webView:decidePolicyForNavigationResponse:decisionHandler:))]
         fn decide_response(&self, web: &WKWebView, response: &WKNavigationResponse, handler: &block2::DynBlock<dyn Fn(WKNavigationResponsePolicy)>) {
             if let Some(u) = self.pending_main_frame_url(unsafe { response.isForMainFrame() }, unsafe { response.response() }.URL()) {
                 let (me, web, response, handler) = (self.retain(), web.retain(), response.retain(), handler.copy());
-                policy::when_zoho_known(&u, move || handler.call((me.response_policy(&web, &response),)));
+                policy::when_zoho_known(&u, move || me.response_policy(&web, &response).then(move |p| handler.call((p,))));
                 return;
             }
-            handler.call((self.response_policy(web, response),));
+            let handler = handler.copy();
+            self.response_policy(web, response).then(move |p| handler.call((p,)));
         }
 
         #[unsafe(method(webView:didCommitNavigation:))]
@@ -932,16 +934,25 @@ define_class!(
             const DENY: isize = 0;
             const SCREEN_PROMPT: isize = 1;
             let request = request_for(_web, Some(_frame), self.ivars().workspace);
-            let (ok, how) = match policy::decide(Capability::ScreenCapture, &request) {
-                Decision::Allow => (true, "allowed"),
-                Decision::Prompt => {
-                    let who = request.origin.as_ref().map(Origin::display).unwrap_or_default();
-                    (confirm(&format!("{} — allow {who} to share your screen?", profile_name(self.ivars().client_id)), "macOS will then ask which screen or window to share.", "Choose What to Share"), "asked")
-                }
-                Decision::Deny => (false, "denied"),
+            let answer = |origin: Option<&Origin>, ok: bool, how: &'static str| {
+                record_media_use(origin, "screen", if ok { how } else { "denied" });
+                if ok { SCREEN_PROMPT } else { DENY }
             };
-            record_media_use(request.origin.as_ref(), "screen", if ok { how } else { "denied" });
-            decide.call((if ok { SCREEN_PROMPT } else { DENY },));
+            match policy::decide(Capability::ScreenCapture, &request) {
+                Decision::Allow => decide.call((answer(request.origin.as_ref(), true, "allowed"),)),
+                Decision::Deny => decide.call((answer(request.origin.as_ref(), false, "denied"),)),
+                Decision::Prompt => {
+                    // WebKit waits for `decide`; the question comes on the
+                    // next turn, never inside this callback.
+                    let who = request.origin.as_ref().map(Origin::display).unwrap_or_default();
+                    let title = format!("{} — allow {who} to share your screen?", profile_name(self.ivars().client_id));
+                    let (origin, decide) = (request.origin, decide.copy());
+                    util::later(move || {
+                        let ok = confirm(&title, "macOS will then ask which screen or window to share.", "Choose What to Share");
+                        decide.call((answer(origin.as_ref(), ok, "asked"),));
+                    });
+                }
+            }
         }
 
         /// `window.print()` in a page or one of its frames. WebKit ignores it
@@ -1064,13 +1075,20 @@ define_class!(
                 panel.setCanChooseFiles(true);
                 panel.setCanCreateDirectories(false);
             }
-            let _ = web;
-            let response = panel.runModal();
-            if response == objc2_app_kit::NSModalResponseOK {
-                let urls = panel.URLs();
-                done.call((Retained::as_ptr(&urls) as *mut NSArray<NSURL>,));
-            } else {
-                done.call((std::ptr::null_mut(),));
+            // A sheet on the page's window: only that window waits, and this
+            // callback returns at once (never a modal inside it).
+            let (done, chosen) = (done.copy(), panel.clone());
+            let finish = move |response: objc2_app_kit::NSModalResponse| {
+                if response == objc2_app_kit::NSModalResponseOK {
+                    let urls = chosen.URLs();
+                    done.call((Retained::as_ptr(&urls) as *mut NSArray<NSURL>,));
+                } else {
+                    done.call((std::ptr::null_mut(),));
+                }
+            };
+            match web.window().or_else(app_window) {
+                Some(window) => panel.beginSheetModalForWindow_completionHandler(&window, &RcBlock::new(finish)),
+                None => util::later(move || finish(panel.runModal())),
             }
         }
     }
@@ -1216,31 +1234,71 @@ fn apply_saved_zoom(web: &WKWebView, client: Uuid, url: &Url) {
 /// A page wants to download a file without (or outside) a recent click,
 /// or from a page the app does not show. Asks, honouring the per-site
 /// choice. `decision` comes from `policy::decide(Capability::Download, ..)`.
-fn download_consent(client: Uuid, decision: Decision, origin: Option<&Origin>) -> bool {
-    let key = origin.map(Origin::display).unwrap_or_default();
+/// The answer is `yes` or `no` now when policy and the site's setting
+/// settle it; otherwise the user is asked on the next turn, never inside the
+/// WebKit callback that is deciding.
+fn download_verdict<P: Copy + 'static>(client: Uuid, decision: Decision, origin: Option<Origin>, yes: P, no: P) -> Verdict<P> {
+    match download_known(decision, origin.as_ref()) {
+        Some(ok) => Verdict::Now(if ok { yes } else { no }),
+        None => Verdict::Ask(Box::new(move || if ask_download(client, origin.as_ref()) { yes } else { no })),
+    }
+}
+
+/// Whether a download may go ahead without asking; `None` when the site is
+/// set to "Ask" and the user must answer (`ask_download`).
+fn download_known(decision: Decision, origin: Option<&Origin>) -> Option<bool> {
     match decision {
-        Decision::Allow => true,
+        Decision::Allow => Some(true),
         Decision::Deny => {
             util::log("download refused: no click and not from a page this app shows");
-            false
+            Some(false)
         }
-        Decision::Prompt => match settings::download_permission(&key) {
-            settings::SitePermission::Allow => true,
-            settings::SitePermission::Block => false,
-            settings::SitePermission::Ask => {
-                let who = if key.is_empty() { "A page".to_string() } else { key.clone() };
-                let (button, _) = run_alert(
-                    &format!("{} — {who} wants to download a file", profile_name(client)),
-                    "It started without a recent click in the page. Downloads are saved to your Downloads folder.",
-                    &["Download", "Always Allow for This Site", "Cancel"],
-                    None,
-                );
-                if button == 1 && !key.is_empty() {
-                    settings::set_download_permission(&key, settings::SitePermission::Allow);
-                }
-                button <= 1
-            }
+        Decision::Prompt => match settings::download_permission(&origin.map(Origin::display).unwrap_or_default()) {
+            settings::SitePermission::Allow => Some(true),
+            settings::SitePermission::Block => Some(false),
+            settings::SitePermission::Ask => None,
         },
+    }
+}
+
+/// Asks whether a page may download a file. Modal: only on a turn of its
+/// own, never inside a WebKit callback.
+fn ask_download(client: Uuid, origin: Option<&Origin>) -> bool {
+    let key = origin.map(Origin::display).unwrap_or_default();
+    let who = if key.is_empty() { "A page".to_string() } else { key.clone() };
+    let (button, _) = run_alert(
+        &format!("{} — {who} wants to download a file", profile_name(client)),
+        "It started without a recent click in the page. Downloads are saved to your Downloads folder.",
+        &["Download", "Always Allow for This Site", "Cancel"],
+        None,
+    );
+    if button == 1 && !key.is_empty() {
+        settings::set_download_permission(&key, settings::SitePermission::Allow);
+    }
+    button <= 1
+}
+
+/// A navigation callback's decision: now, or once the user has answered a
+/// question asked on the next turn. WebKit waits for its handler meanwhile
+/// (as it does for `policy::when_zoho_known`); the page and the app do not.
+enum Verdict<P> {
+    Now(P),
+    Ask(Box<dyn FnOnce() -> P>),
+}
+
+impl<P> From<P> for Verdict<P> {
+    fn from(p: P) -> Self {
+        Verdict::Now(p)
+    }
+}
+
+impl<P: 'static> Verdict<P> {
+    /// Hands the decision to `give` (WebKit's handler).
+    fn then(self, give: impl FnOnce(P) + 'static) {
+        match self {
+            Verdict::Now(p) => give(p),
+            Verdict::Ask(ask) => util::later(move || give(ask())),
+        }
     }
 }
 
@@ -1392,8 +1450,14 @@ impl Coordinator {
         let title = format!("{} — {}", profile_name(iv.client_id), origin_title(frame));
         let window = web.window().or_else(app_window);
         if (util::is_test_build() && std::env::var_os("ZCLIENTS_ALERTS").is_some()) || window.is_none() {
-            let (i, text) = run_alert(&title, &message, buttons, input);
-            return done(Some((i, text)));
+            // No window to hold a sheet (or a self-test answering for the
+            // user): an alert on the next turn, never inside this callback.
+            // The page still waits for the answer, as alert() requires.
+            util::later(move || {
+                let (i, text) = run_alert(&title, &message, buttons, input);
+                done(Some((i, text)));
+            });
+            return;
         }
         let mtm = self.mtm();
         let alert = NSAlert::new(mtm);
@@ -1486,17 +1550,17 @@ impl Coordinator {
         url.and_then(|u| util::url_string(&u)).and_then(|s| policy::parse(&s)).filter(policy::zoho_answer_pending)
     }
 
-    fn action_policy(&self, web: &WKWebView, action: &WKNavigationAction) -> WKNavigationActionPolicy {
+    fn action_policy(&self, web: &WKWebView, action: &WKNavigationAction) -> Verdict<WKNavigationActionPolicy> {
         let iv = self.ivars();
         let main = unsafe { action.targetFrame() }.map(|f| unsafe { f.isMainFrame() }).unwrap_or(true);
         // Subframes are free to load: they are isolated by origin, and every
         // privileged thing they can ask for (dialogs, file picker, downloads,
         // camera) is checked against their own origin. CRM widgets live here.
         if !main {
-            return WKNavigationActionPolicy::Allow;
+            return WKNavigationActionPolicy::Allow.into();
         }
-        let Some(text) = ns_str_url(unsafe { action.request() }.URL()) else { return WKNavigationActionPolicy::Cancel };
-        let Some(url) = policy::parse(&text) else { return WKNavigationActionPolicy::Cancel };
+        let Some(text) = ns_str_url(unsafe { action.request() }.URL()) else { return WKNavigationActionPolicy::Cancel.into() };
+        let Some(url) = policy::parse(&text) else { return WKNavigationActionPolicy::Cancel.into() };
         let source_trusted = self.trusted_opt(unsafe { action.sourceFrame() });
         let user_link = unsafe { action.navigationType() } == WKNavigationType::LinkActivated;
 
@@ -1511,7 +1575,7 @@ impl Coordinator {
                 util::later(move || unsafe {
                     web.loadRequest(&NSURLRequest::requestWithURL(&nsurl));
                 });
-                return WKNavigationActionPolicy::Cancel;
+                return WKNavigationActionPolicy::Cancel.into();
             }
         }
 
@@ -1525,11 +1589,11 @@ impl Coordinator {
                 policy::SearchRoute::Client if iv.tab_id.is_some() => {
                     let client = iv.client_id;
                     util::later(move || app::open_in_client_workspace(client, url));
-                    return WKNavigationActionPolicy::Cancel;
+                    return WKNavigationActionPolicy::Cancel.into();
                 }
                 _ => {
                     self.blocked_in_search(&url);
-                    return WKNavigationActionPolicy::Cancel;
+                    return WKNavigationActionPolicy::Cancel.into();
                 }
             }
         }
@@ -1540,11 +1604,11 @@ impl Coordinator {
             if policy::is_allowed_web(&url, iv.workspace) {
                 let (client, ws, opener, front) = (iv.client_id, iv.workspace, iv.tab_id, wants_front(web, action));
                 util::later(move || app::open_new_tab_from_page(client, ws, url, opener, !front));
-                return WKNavigationActionPolicy::Cancel;
+                return WKNavigationActionPolicy::Cancel.into();
             }
             if policy::is_https(&url) {
                 crate::shell::blocked(iv.tab_id, &url);
-                return WKNavigationActionPolicy::Cancel;
+                return WKNavigationActionPolicy::Cancel.into();
             }
         }
 
@@ -1557,11 +1621,7 @@ impl Coordinator {
 
         if unsafe { action.shouldPerformDownload() } && policy::is_safe_download(&url, iv.workspace) {
             let r = source_request();
-            return if download_consent(iv.client_id, policy::decide(Capability::Download, &r), r.origin.as_ref()) {
-                WKNavigationActionPolicy::Download
-            } else {
-                WKNavigationActionPolicy::Cancel
-            };
+            return download_verdict(iv.client_id, policy::decide(Capability::Download, &r), r.origin, WKNavigationActionPolicy::Download, WKNavigationActionPolicy::Cancel);
         }
 
         // A System Settings pane (Meet's "Open Sound Settings"): opened in
@@ -1572,7 +1632,7 @@ impl Coordinator {
                 open_externally(&url);
             }
             self.close_blank_popup(user_link);
-            return WKNavigationActionPolicy::Cancel;
+            return WKNavigationActionPolicy::Cancel.into();
         }
 
         // mailto:, tel: and similar go to the Mac's own app: straight away
@@ -1580,19 +1640,25 @@ impl Coordinator {
         // confirms. Never silently.
         if matches!(url.scheme(), "mailto" | "tel" | "facetime" | "sms" | "zoommtg" | "msteams") {
             let r = request_for(web, source.as_deref(), iv.workspace);
-            let open = match policy::decide(Capability::ExternalLink, &r) {
-                Decision::Allow => true,
+            match policy::decide(Capability::ExternalLink, &r) {
+                Decision::Allow => open_externally(&url),
                 Decision::Prompt => {
+                    // WebKit's answer is Cancel either way: give it now and
+                    // ask on the next turn, never inside this callback.
                     let who = r.origin.as_ref().map(Origin::display).unwrap_or_else(|| "A page".into());
-                    confirm(&format!("{} — open {}?", profile_name(iv.client_id), scheme_app_name(url.scheme())), &format!("{who} wants to open a {}: link.", url.scheme()), "Open")
+                    let title = format!("{} — open {}?", profile_name(iv.client_id), scheme_app_name(url.scheme()));
+                    let message = format!("{who} wants to open a {}: link.", url.scheme());
+                    let url = url.clone();
+                    util::later(move || {
+                        if confirm(&title, &message, "Open") {
+                            open_externally(&url);
+                        }
+                    });
                 }
-                Decision::Deny => false,
-            };
-            if open {
-                open_externally(&url);
+                Decision::Deny => {}
             }
             self.close_blank_popup(user_link);
-            return WKNavigationActionPolicy::Cancel;
+            return WKNavigationActionPolicy::Cancel.into();
         }
 
         // PDF tabs (including old previews kept by the Swift build).
@@ -1606,12 +1672,12 @@ impl Coordinator {
                     o == p || (crate::preview::kind_by_name(o) == Some(crate::preview::Kind::Document) && crate::preview::rendered_page(o).as_deref() == Some(p.as_path()))
                 })
             });
-            return if ok { WKNavigationActionPolicy::Allow } else { WKNavigationActionPolicy::Cancel };
+            return Verdict::Now(if ok { WKNavigationActionPolicy::Allow } else { WKNavigationActionPolicy::Cancel });
         }
 
         if policy::is_allowed_main_frame(&url, iv.workspace) {
             iv.external_probe.set(false);
-            return WKNavigationActionPolicy::Allow;
+            return WKNavigationActionPolicy::Allow.into();
         }
 
         // Federated sign-in: Zoho's sign-in page (or a redirect from it)
@@ -1621,13 +1687,13 @@ impl Coordinator {
         let from = ns_str_url(unsafe { web.URL() }).and_then(|s| policy::parse(&s));
         if iv.workspace == Workspace::Zoho && policy::sso_step_allowed(&url, from.as_ref(), iv.sso_chain.get()) {
             iv.sso_chain.set(true);
-            return WKNavigationActionPolicy::Allow;
+            return WKNavigationActionPolicy::Allow.into();
         }
 
         // A popup a Zoho page opened (OAuth for a widget or integration) may
         // travel to the provider's sign-in pages.
         if iv.popup_trusted && policy::is_https(&url) {
-            return WKNavigationActionPolicy::Allow;
+            return WKNavigationActionPolicy::Allow.into();
         }
 
         if policy::is_https(&url) && (source_trusted || iv.external_probe.get()) {
@@ -1635,15 +1701,15 @@ impl Coordinator {
                 iv.external_user.set(user_link);
             }
             iv.external_probe.set(true);
-            return WKNavigationActionPolicy::Allow;
+            return WKNavigationActionPolicy::Allow.into();
         }
         // Nothing will ever show in a popup whose first page was refused.
         util::log(format!("{} refused {}:{}", if iv.popup_window.borrow().is_some() { "popup page" } else { "page" }, url.scheme(), url.host_str().unwrap_or_default()));
         self.close_blank_popup(user_link);
-        WKNavigationActionPolicy::Cancel
+        WKNavigationActionPolicy::Cancel.into()
     }
 
-    fn response_policy(&self, web: &WKWebView, nav: &WKNavigationResponse) -> WKNavigationResponsePolicy {
+    fn response_policy(&self, web: &WKWebView, nav: &WKNavigationResponse) -> Verdict<WKNavigationResponsePolicy> {
         let iv = self.ivars();
         let response = unsafe { nav.response() };
         let main = unsafe { nav.isForMainFrame() };
@@ -1665,19 +1731,15 @@ impl Coordinator {
         // cannot display there is a file too, or it is silently dropped.
         if !main {
             if !is_file {
-                return WKNavigationResponsePolicy::Allow;
+                return WKNavigationResponsePolicy::Allow.into();
             }
             let file_url = ns_str_url(response.URL()).and_then(|s| policy::parse(&s));
             let from_zoho = file_url.as_ref().is_some_and(|u| policy::is_frame_download_allowed(u, iv.workspace));
             if !from_zoho {
-                return WKNavigationResponsePolicy::Cancel;
+                return WKNavigationResponsePolicy::Cancel.into();
             }
             let r = self.download_request(web, file_url.as_ref());
-            return if download_consent(iv.client_id, policy::decide(Capability::Download, &r), r.origin.as_ref()) {
-                WKNavigationResponsePolicy::Download
-            } else {
-                WKNavigationResponsePolicy::Cancel
-            };
+            return download_verdict(iv.client_id, policy::decide(Capability::Download, &r), r.origin, WKNavigationResponsePolicy::Download, WKNavigationResponsePolicy::Cancel);
         }
 
         let url = ns_str_url(response.URL()).and_then(|s| policy::parse(&s));
@@ -1687,11 +1749,7 @@ impl Coordinator {
 
         if is_file {
             let r = self.download_request(web, url.as_ref());
-            return if download_consent(iv.client_id, policy::decide(Capability::Download, &r), r.origin.as_ref()) {
-                WKNavigationResponsePolicy::Download
-            } else {
-                WKNavigationResponsePolicy::Cancel
-            };
+            return download_verdict(iv.client_id, policy::decide(Capability::Download, &r), r.origin, WKNavigationResponsePolicy::Download, WKNavigationResponsePolicy::Cancel);
         }
         // A PDF a page opened in a popup window (print previews, invoices,
         // blob: documents) opens as a tab instead, like any browser. It is
@@ -1700,25 +1758,21 @@ impl Coordinator {
         if mime == "application/pdf" && iv.tab_id.is_none() {
             let source = url.as_ref().filter(|u| policy::is_https(u)).map(|u| u.to_string());
             *iv.pending_pdf.borrow_mut() = Some(source);
-            return WKNavigationResponsePolicy::Download;
+            return WKNavigationResponsePolicy::Download.into();
         }
         // PDFs display right in the tab (WebKit has a built-in viewer).
         if mime == "application/pdf" {
-            return WKNavigationResponsePolicy::Allow;
+            return WKNavigationResponsePolicy::Allow.into();
         }
         if allowed_page || iv.popup_trusted {
-            return WKNavigationResponsePolicy::Allow;
+            return WKNavigationResponsePolicy::Allow.into();
         }
         if iv.sso_chain.get() && url.as_ref().is_some_and(policy::is_identity_provider) {
-            return WKNavigationResponsePolicy::Allow;
+            return WKNavigationResponsePolicy::Allow.into();
         }
         if mime.starts_with("image/") || mime.starts_with("video/") || mime.starts_with("audio/") {
             let r = self.download_request(web, url.as_ref());
-            return if download_consent(iv.client_id, policy::decide(Capability::Download, &r), r.origin.as_ref()) {
-                WKNavigationResponsePolicy::Download
-            } else {
-                WKNavigationResponsePolicy::Cancel
-            };
+            return download_verdict(iv.client_id, policy::decide(Capability::Download, &r), r.origin, WKNavigationResponsePolicy::Download, WKNavigationResponsePolicy::Cancel);
         }
         // An ordinary outside website the user clicked through to (a lead's
         // homepage, a help article): the window decides (the native window
@@ -1726,7 +1780,7 @@ impl Coordinator {
         if probe_was_user && let Some(u) = url {
             crate::shell::blocked(iv.tab_id, &u);
         }
-        WKNavigationResponsePolicy::Cancel
+        WKNavigationResponsePolicy::Cancel.into()
     }
 
     fn open_window(&self, web: &WKWebView, cfg: &WKWebViewConfiguration, action: &WKNavigationAction, features: &WKWindowFeatures) -> Option<Retained<WKWebView>> {
@@ -1795,13 +1849,13 @@ impl Coordinator {
             }
             if unsafe { action.shouldPerformDownload() } && source_trusted && policy::is_safe_download(u, iv.workspace) {
                 // The page's script waits for this callback (window.open, a
-                // download link with target=_blank), so the question is asked
+                // download link with target=_blank), so any question is asked
                 // on the next turn, never in here. The decision is taken now,
                 // while the click that started it is still recent.
                 let decision = policy::decide(Capability::Download, &source_request);
-                let (client, origin, web, request) = (iv.client_id, source_request.origin.clone(), web.retain(), request.clone());
-                util::later(move || {
-                    if download_consent(client, decision, origin.as_ref()) {
+                let (web, request) = (web.retain(), request.clone());
+                download_verdict(iv.client_id, decision, source_request.origin.clone(), true, false).then(move |ok| {
+                    if ok {
                         // The page's own request, so a POSTed download keeps its body.
                         let block = RcBlock::new(|d: NonNull<WKDownload>| downloads::adopt(unsafe { d.as_ref() }));
                         unsafe { web.startDownloadUsingRequest_completionHandler(&request, &block) };
