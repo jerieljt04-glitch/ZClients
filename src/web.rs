@@ -1794,12 +1794,19 @@ impl Coordinator {
                 return None;
             }
             if unsafe { action.shouldPerformDownload() } && source_trusted && policy::is_safe_download(u, iv.workspace) {
-                if !download_consent(iv.client_id, policy::decide(Capability::Download, &source_request), source_request.origin.as_ref()) {
-                    return None;
-                }
-                // The page's own request, so a POSTed download keeps its body.
-                let block = RcBlock::new(|d: NonNull<WKDownload>| downloads::adopt(unsafe { d.as_ref() }));
-                unsafe { web.startDownloadUsingRequest_completionHandler(&request, &block) };
+                // The page's script waits for this callback (window.open, a
+                // download link with target=_blank), so the question is asked
+                // on the next turn, never in here. The decision is taken now,
+                // while the click that started it is still recent.
+                let decision = policy::decide(Capability::Download, &source_request);
+                let (client, origin, web, request) = (iv.client_id, source_request.origin.clone(), web.retain(), request.clone());
+                util::later(move || {
+                    if download_consent(client, decision, origin.as_ref()) {
+                        // The page's own request, so a POSTed download keeps its body.
+                        let block = RcBlock::new(|d: NonNull<WKDownload>| downloads::adopt(unsafe { d.as_ref() }));
+                        unsafe { web.startDownloadUsingRequest_completionHandler(&request, &block) };
+                    }
+                });
                 return None;
             }
             // A host whose "served by Zoho?" answer is still being looked up

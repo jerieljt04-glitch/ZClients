@@ -1016,6 +1016,23 @@ fn security_test() {
         );
         util::after(2.0, move || util::log(format!("SELFTEST SEC download without gesture: items {before} -> {}", downloads::with_items(|v| v.len()))));
     });
+    util::after(18.0, || {
+        // A download link that opens a new window goes through WebKit's
+        // createWebView, which the page's script waits on: the question must
+        // come after the callback returns (declined here: no download, no tab).
+        let (items, tabs) = (downloads::with_items(|v| v.len()), tab_count());
+        web::eval_active(
+            "(() => { const a = document.createElement('a'); a.href = 'https://www.zoho.com/favicon.ico'; a.download = 'nogesture-window.ico'; a.target = '_blank'; document.body.appendChild(a); a.click(); return 'download link in a new window without a click'; })()",
+            |r| util::log(format!("SELFTEST SEC {r}")),
+        );
+        util::after(0.8, move || {
+            util::log(format!(
+                "SELFTEST SEC new-window download without gesture: items {items} -> {} (want same), tabs {tabs} -> {} (want same)",
+                downloads::with_items(|v| v.len()),
+                tab_count()
+            ))
+        });
+    });
     util::after(19.0, || {
         web::eval_active("(() => { location.href = 'mailto:selftest@example.invalid'; return 'mailto without a click'; })()", |r| util::log(format!("SELFTEST SEC {r}")));
     });
