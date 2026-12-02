@@ -114,3 +114,136 @@ Pure logic gets unit tests (`policy`, `session`, `db`, `model`, …) and, where 
 - If the 3.0 host or chrome changed, also run `make selftest-3`.
 - If native behaviour changed, also build `./build.sh --test` and run the relevant self-test mode.
 - Report which of these ran and their result. If one could not run, say so; never report done on a skipped gate.
+
+---
+
+## 8. Speed and Smoothness
+
+ZClients must feel at least as fast as Safari with the same pages. Almost all memory and CPU belongs to the Zoho pages themselves: a Zoho page's WebContent process takes 0.5–0.7 GB, and Writer takes about 1.2 GB. The owner's Mac has 8 GB and often sits at "warn" memory pressure. So the app's job is to stay out of the way: never block the main thread, redraw only what changed, and keep only as many pages awake as the Mac can afford.
+
+### Baselines (do not regress; quote before/after numbers in the commit message)
+- Warm launch: native 2.x window about 0.34 s. 3.0 window about 0.19 s, chrome first frame about 0.35 s (logged as `PERF chrome first frame at … ms`).
+- App memory before any page: native about 34 MB. Every extra web view or window costs another 25–30 MB of WebContent.
+
+### The main thread
+- AppKit, WebKit and the core all live on the main thread. Never put blocking work on it: no file or network I/O on a hot path, DNS, `thread::sleep`, waiting on a child process, or `recv()` without a timeout.
+- Slow work runs on a named helper thread, and the result comes back with `util::on_main`. Examples: `policy::start_lookup` (DNS, 1.5 s cap) and the document-preview thread in `web.rs` (Quick Look, 30 s cap).
+- State files are written with `util::write_soon` (one ordered writer thread, flushed on quit). Use `util::write_atomic` only when the write must be durable before the next step.
+- Defer UI work with `util::later`, `util::after` or `util::every`. Their timers run in the common run-loop modes, so they still fire while a menu or alert is open. A `util::after` nested inside another one counts from when the inner one is scheduled.
+- Never run a modal (alert, `runModal`, a sheet waited on) inside a WebKit delegate callback such as `createWebView`. The page freezes and WebKit marks it unresponsive. Decide, return, then ask, as `offer_blocked_popup` does.
+- 3.0 IPC commands run on the main thread through `on_main` (10 s limit). Keep each one short. Anything slow goes to a thread and reports back with an event.
+
+### Redraw only what changed
+- Change state through `app::mutate` / `app::mutate_apply` with the narrowest refresh flags (`SIDEBAR`, `TABS`, `CONTENT`, `TOOLBAR`). Use `ALL` only when everything really changed.
+- Native sidebar chips and rows re-render only when their data changed. Keep it that way.
+- In the SolidJS chrome, every `state://changed` emission re-runs effects that read `state()`. Derive values with `createMemo`, react with `on()` so work happens only when a value really changed, and keep `<For>` keys stable.
+- Periodic work must skip what did not change. Current timers: session capture every 45 s, tab-state snapshot every 60 s (only the front tab and tabs whose address changed), Memory Saver every 300 s. Do not add a faster timer without a measurement. Prefer events (WebKit KVO keys, notifications) to polling.
+
+### Memory
+- Tabs awake at once (`web::base_live_cap`): 10 on Macs with up to 10 GB, 16 up to 20 GB, otherwise 24. macOS memory pressure lowers this: "warn" to 8, "critical" to 3 (libdispatch memory-pressure source, `set_pressure`).
+- Memory Saver (`web::sleep_idle_tabs`): a background tab not shown for 2 h (1 h under pressure) sleeps. Never sleep the front tab, a tab in a call (`in_call`) or a tab with unsaved typing (`has_unsaved_typing`). If a background tab's WebContent process dies, the tab sleeps; it does not reload.
+- A slept tab must wake exactly where it was: saved address, signed in, same profile.
+- Create helper windows and web views lazily and close them when idle. The ⌘K palette closes after 60 s, and suggestions live in one reused child window.
+- Keep the caps on big buffers: inline downloads `MAX_INLINE_BYTES` (32 MB), previews `MAX_PREVIEW_BYTES` (200 MB), downloads list 60 items.
+
+### Measure, do not guess
+- On the Test app: `ZCLIENTS_SELFTEST=perf` (main-thread costs) and `ZCLIENTS_SELFTEST=memory`. Read the `PERF` log lines.
+- Per-process memory: `footprint <pid>`. Tab-to-pid mapping: Help › Export Diagnostics (per-tab footprint) or the app's unified log.
+- The hardened runtime blocks `sample` and debuggers. Time sections with `util::ms_since_start` instead.
+- Simulate pressure without allocating: `memory_pressure -S -l warn` (or `critical`). Then confirm the log line `memory pressure N: keeping M tabs awake`.
+- Release builds use fat LTO and `panic = "abort"`. A panic anywhere, including inside an AppKit callback, kills the app and every open tab. Never `unwrap()` anything that came from a page, a file, the network or the IPC.
+
+---
+
+## 9. Compatibility
+
+### macOS, hardware, accessibility
+- The minimum is **macOS 14.0** (`MACOSX_DEPLOYMENT_TARGET=14.0`, Tauri `minimumSystemVersion`). Every build is **universal**: check `lipo -archs` shows `x86_64 arm64`. Do not call an API newer than macOS 14 without a runtime check (`respondsToSelector:` or the OS version), and keep a working fallback.
+- Private WebKit/AppKit selectors are limited to those in `docs/PRIVATE-API.md`. Each one is guarded with `respondsToSelector:` and fails closed or does nothing. A new one needs a row there with its fallback before it is used. WebKit changes with every macOS release: after a macOS update, re-run the `downloads`, `print`, `meet` and `security` self-tests.
+- Replace a deprecated API only after measuring that behaviour is the same in the real app. The `activate()` change was checked by launching from Terminal before and after.
+- Appearance: Light, Dark, any accent colour and "Larger Text" must all work. Fonts, sizes, colours and icons come only from `theme.rs`. Layer colours are re-resolved when the appearance changes, and text contrast stays at least 4.5:1.
+- VoiceOver: every control has an accessible name, and tabs are an AXTabGroup (`ZCLIENTS_SELFTEST=a11y`). New controls need the same.
+- Low Power Mode makes WebKit run animations at 30 fps. That is a macOS limit; do not chase it.
+
+### WebKit, not Chrome
+- ZClients uses WebKit, the same engine as Safari. Its user agent is WebKit's own plus exactly what Safari on this Mac appends (`application_name_for_user_agent`). **Never spoof Chrome**: Zoho and Google would then send code paths WebKit cannot run.
+- Verified WebKit gaps: `requestIdleCallback`, `scheduler.postTask`, `navigator.userAgentData`, and web notifications (`Notification.requestPermission` is refused). Add a shim only after a page error is reproduced and traced to the missing API. The Analytics-panel "missing API" theory was wrong: the real cause was the first click.
+- The rule for "works in Chrome, not in ZClients": try it in Safari with the same account.
+  - It fails in Safari too: it is a WebKit limit. Record it in `docs/BACKLOG.md`.
+  - It works in Safari: our delegate or policy refused it. Find the decision in the log (`refused <scheme>:<host>`, `blocked by Zoho profile policy`).
+
+### Zoho data centres and hosts
+- Support every data centre in `policy::ZOHO_DATA_CENTRES` (US, EU, IN, AU, JP, CA, SA, UK, CN, UAE, SG). Build per-centre host lists from it (`per_dc`, `dc_suffix`). Never hard-code `.zoho.com`: the launcher and suggestions use the client's own data centre.
+- Before adding a host, check that it answers over HTTPS with a valid certificate, and note the date checked in a comment, as the existing lists do.
+- Organisations' own domains for a Zoho app (a Desk portal on its own domain) are recognised by a DNS alias to `zohohost.<region>` (`policy::is_zoho_hosted` / `when_zoho_known`). The lookup runs off the main thread with a 1.5 s cap; an unknown host is not Zoho.
+- Single sign-on: identity providers are allowed only as a chain started from `accounts.<dc>`. A bare regional app root goes to that centre's sign-in (`policy::regional_entry`).
+
+### Data, versions and identity
+- Every on-disk format must stay readable by the previous release, so rollback works (`clients.json`/`settings.json` mirrors, `db::choose`, `docs/MIGRATION.md`). Data from a newer release must fail safe in an older one (the recovery dialog), never wipe anything.
+- Versions: 2.x in `Cargo.toml` (`version` + `[package.metadata.zclients] build`), 3.0 in `src-tauri/tauri.real.conf.json`. Every installed build gets a new patch version, so `backup/ZClients-<version>.app` rollbacks stay distinct.
+- Builds for the real profiles keep the bundle id `com.zport.swift` and the "ZClients Local Signer" identity. Before installing, check that `codesign -d -r-` gives the same designated requirement as the installed app. A changed identity makes macOS ask again for the camera, microphone and Keychain.
+- After an install, the first launch may show one Keychain "Always Allow" prompt for the vault key. The window can stay hidden until it is answered.
+
+### Two hosts, one core
+- The core reaches the window only through `src/shell.rs`. A feature must work in both the native 2.x host and the 3.0 Tauri host, or be host-specific through a `Shell` method. Intended differences are documented: the 3.0 window never opens the default browser and shows the "Blocked by Zoho Profile Policy" banner instead (decision D3).
+- IPC types change only in `src-tauri/src/chrome.rs`. Commit the regenerated `ui/src/bindings`; `make bindings` fails when they are stale.
+
+---
+
+## 10. Page Functionality
+
+Zoho pages must behave as they do in Safari: every click, key, popup, download, print and call works. To change web behaviour, find the WebKit delegate in `src/web.rs` and the decision in `src/policy.rs`. Change the **policy** (pure and unit-tested); do not special-case inside the delegate. Every new page behaviour gets a self-test fixture.
+
+### Clicks and keys
+- The first click on an inactive window must reach the page (`acceptsFirstMouse` YES). Without it, Zoho's side panels "did nothing".
+- Every ⌘/⌃ shortcut goes to an https page first, except `web::app_reserved_shortcut`. Code editors (Deluge, CodeMirror, Ace, Monaco) own ⌘A ⌘Z ⇧⌘Z ⌘F ⌘G ⌘S ⌘D ⌘/ and the rest of `web::editor_owned_shortcut`.
+- WKWebView swallows ⌘-keys and never hands unused ones back, so `ZWebView.performKeyEquivalent:` routes them deliberately. Control-A means select all (the owner's Windows habit). Never name an action `toggleSidebar:` (AppKit re-routes it).
+- Meet keeps its own shortcuts (`web::forward_meet_shortcut`), and Meet tabs never duplicate.
+- ⌘-click opens a background tab. `window.open` from a script takes its modifier keys from the last mouse-down, because WebKit drops them.
+- Esc in the find bar closes find and never leaves full screen.
+- Verify keys and clicks with **real input**: System Events keystrokes or posted CGEvents, sent to the Test app by PID while it is frontmost. Check `HIDIdleTime` first so you never type into the owner's work. Synthesized NSEvents are not proof.
+
+### Windows and popups
+- Script popups get a real web view, which keeps `window.opener` (sign-in and picker popups talk back through it). POST and `target=_blank` form popups get a real popup, never a new tab: a tab re-requests as GET, which broke WorkDrive zips.
+- Popups from Zoho's own domains (`ZOHO_DOMAINS`) need no click. Other popups without a click are refused, then offered after the callback returns (`offer_blocked_popup`). Popups nest at most 2 deep and get fewer privileges.
+- A tab or popup whose first load is a download closes itself afterwards. A blank popup that a script sends to `x-apple.systempreferences:` closes and opens System Settings (`close_blank_popup`).
+- A window opened by a Zoho page that is not in front opens as a background tab (`zoho_source`).
+- The Zoho sign-in page must never become a tab's saved address.
+
+### Embedded widgets and frames
+- Never cancel an embedded frame's navigation. CRM widgets (`*.zappsusercontent.*`) and Zoho's CDN, API and public hosts are trusted like Zoho, so a widget's `confirm()`, file upload and "open in new tab" work. Privileges (camera, autofill, the bridge) stay exact-origin.
+
+### Downloads, PDFs, previews, printing
+- A response a hidden frame cannot show is a download. Frame downloads are accepted only from Zoho hosts, risky file types ask first, files are quarantined, and names lose bidi/control characters. A cancelled or quit download leaves no partial file.
+- PDFs, including CRM attachments sent as `Content-Disposition: attachment`, open as tabs from a private previews copy. The viewer's download button works through `_webView:saveDataToFile:…`.
+- **Never defer `load_tab` in `view_for` to a later run-loop turn**: WebKit then leaves out the PDF viewer's controls.
+- Pictures, video, audio and Office/CSV documents open as preview tabs. The kind comes from the bytes, not the name, and SVG is excluded. Documents are rendered by Quick Look off the main thread and shown with a no-script CSP.
+- `window.print()` works through `_webView:printFrame:` and prints the frame that asked (a report iframe), not the whole tab.
+
+### Calls (Google Meet, Zoho Meeting, Cliq)
+- Camera, microphone and screen sharing are decided by `policy::decide(Capability::Camera | Microphone | ScreenCapture)` for exact call origins. Screen sharing goes through the macOS picker (private display-capture delegate).
+- Only one Meet meeting at a time (`web::open_meeting`, `app::meet_locked`). A call keeps the display awake. Tabs in calls never sleep, and closing or quitting during a call asks first.
+- Test with WebKit's mock devices (`ZCLIENTS_MOCK_MEDIA=1`, Test app only), never real ones.
+
+### Sessions and sign-in
+- Each profile's sign-in cookies are captured every 45 s and when leaving a client, and restored on launch. The first page waits for the restore, at most `HYDRATE_TIMEOUT_SECS` (4 s). Always pass a real completion handler to `WKHTTPCookieStore`.
+- A saved login is filled only on `accounts.<dc>` sign-in pages, and the user presses Sign In.
+
+### Errors and recovery
+- A failed load shows the error screen with plain actions (Try Again, Close Tab, Open in Email, Dismiss), never a blank tab (`web::explain_blank`, `shell::show_load_error`).
+- A page whose WebContent crashes twice within 60 s shows "This page stopped working" instead of reloading in a loop (`CRASH_LIMIT`).
+- When the network comes back, tabs that failed or loaded during the outage reload.
+- Page `alert`/`confirm`/`prompt` dialogs are sheets on the tab's window, with a burst limit and "Don't allow more dialogs".
+
+---
+
+## 11. Investigating a Report and Verifying a Fix
+
+1. **Reproduce on the Test app** with a scratch `HOME`. If it needs a signed-in account, ask the owner. Never copy real profile data into a test without asking.
+2. **Read the log**: `log show --last 30m --predicate 'subsystem == "com.zport.swift"'`. WebKit redacts URLs; the app logs `scheme:host` for refusals.
+3. **Compare with Safari** (same WebKit) to separate WebKit limits from app bugs (section 9).
+4. **Fix in pure code** (`policy.rs`, `model.rs`, `session.rs`, `db.rs`) with a unit test that fails before the fix. The delegate or UI only applies the decision.
+5. **Prove it in the real app**: add or extend a `ZCLIENTS_SELFTEST` mode (fixture pages via `loadHTMLString` with a Zoho base URL) whose log lines print the observed value next to `(expected …)`. For the 3.0 host, extend `scripts/selftest-3.sh` (`make selftest-3`).
+6. **Run the gates**: `make check`, the self-test modes the change touches, and the manual checklist items in `docs/TESTING.md`. Use real input where keys or clicks matter.
+7. **Record** anything not reproduced, deferred, or found to be a WebKit or macOS limit in `docs/BACKLOG.md`, with the evidence.
+8. **Ship only on the owner's word**: new patch version, build (`make app3` or `./build.sh`), compare the designated requirement, then `make install3` / `./build.sh` with ZClients quit. Rollback stays one `ditto backup/ZClients-<old>.app /Applications/ZClients.app` away.
