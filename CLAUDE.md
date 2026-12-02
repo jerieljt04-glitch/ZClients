@@ -130,7 +130,8 @@ ZClients must feel at least as fast as Safari with the same pages. Almost all me
 - Slow work runs on a named helper thread, and the result comes back with `util::on_main`. Examples: `policy::start_lookup` (DNS, 1.5 s cap) and the document-preview thread in `web.rs` (Quick Look, 30 s cap).
 - State files are written with `util::write_soon` (one ordered writer thread, flushed on quit). Use `util::write_atomic` only when the write must be durable before the next step.
 - Defer UI work with `util::later`, `util::after` or `util::every`. Their timers run in the common run-loop modes, so they still fire while a menu or alert is open. A `util::after` nested inside another one counts from when the inner one is scheduled.
-- Never run a modal (alert, `runModal`, a sheet waited on) inside a WebKit delegate callback such as `createWebView`. The page freezes and WebKit marks it unresponsive. Decide, return, then ask, as `offer_blocked_popup` does.
+- Never run a modal (alert, `runModal`, a sheet waited on) inside a WebKit callback the page waits on synchronously, above all `createWebView` (`open_window`): `window.open` and `target=_blank` block the page's script until it returns, so the page freezes and WebKit marks it unresponsive. Decide now, return, then ask on the next turn (`util::later`), as `offer_blocked_popup` and the new-window download path do.
+- In callbacks that take a decision handler (navigation, response, permission, file chooser), prefer the same pattern: keep the handler, ask on the next turn, then answer it, as `policy::when_zoho_known` does. The modals still asked inside such callbacks are listed as open in `docs/BACKLOG.md`. Do not add new ones.
 - 3.0 IPC commands run on the main thread through `on_main` (10 s limit). Keep each one short. Anything slow goes to a thread and reports back with an event.
 
 ### Redraw only what changed
@@ -161,7 +162,7 @@ ZClients must feel at least as fast as Safari with the same pages. Almost all me
 - The minimum is **macOS 14.0** (`MACOSX_DEPLOYMENT_TARGET=14.0`, Tauri `minimumSystemVersion`). Every build is **universal**: check `lipo -archs` shows `x86_64 arm64`. Do not call an API newer than macOS 14 without a runtime check (`respondsToSelector:` or the OS version), and keep a working fallback.
 - Private WebKit/AppKit selectors are limited to those in `docs/PRIVATE-API.md`. Each one is guarded with `respondsToSelector:` and fails closed or does nothing. A new one needs a row there with its fallback before it is used. WebKit changes with every macOS release: after a macOS update, re-run the `downloads`, `print`, `meet` and `security` self-tests.
 - Replace a deprecated API only after measuring that behaviour is the same in the real app. The `activate()` change was checked by launching from Terminal before and after.
-- Appearance: Light, Dark, any accent colour and "Larger Text" must all work. Fonts, sizes, colours and icons come only from `theme.rs`. Layer colours are re-resolved when the appearance changes, and text contrast stays at least 4.5:1.
+- Appearance: Light, Dark, any accent colour and "Larger Text" must all work. Fonts, sizes, colours and icons come only from `theme.rs`. The only exceptions are `NSColor::clearColor` (no colour) and `util::color` (a client's own chosen hex). Layer colours are re-resolved when the appearance changes, and text contrast stays at least 4.5:1.
 - VoiceOver: every control has an accessible name, and tabs are an AXTabGroup (`ZCLIENTS_SELFTEST=a11y`). New controls need the same.
 - Low Power Mode makes WebKit run animations at 30 fps. That is a macOS limit; do not chase it.
 
