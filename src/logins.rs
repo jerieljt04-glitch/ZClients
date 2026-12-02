@@ -13,7 +13,7 @@ use objc2::rc::Retained;
 use objc2::runtime::{AnyClass, AnyObject, Bool, ProtocolObject};
 use objc2::{MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{
-    NSAccessibility, NSBackingStoreType, NSButton, NSColor, NSPasteboard, NSScrollView, NSSecureTextField, NSTextField, NSView, NSWindow, NSWindowDelegate, NSWindowStyleMask,
+    NSAccessibility, NSBackingStoreType, NSButton, NSPasteboard, NSScrollView, NSSecureTextField, NSTextField, NSView, NSWindow, NSWindowDelegate, NSWindowStyleMask,
 };
 use objc2_foundation::{NSError, NSNotification, NSObject, NSObjectProtocol, NSPoint, NSRect, NSSize, NSTimer};
 use uuid::Uuid;
@@ -53,7 +53,7 @@ impl Row {
 
     fn set_status(&self, text: &str, error: bool) {
         self.status.setStringValue(&util::ns(text));
-        let color = if error { theme::destructive() } else { NSColor::secondaryLabelColor() };
+        let color = if error { theme::destructive() } else { theme::secondary_text() };
         self.status.setTextColor(Some(&color));
     }
 }
@@ -271,7 +271,7 @@ fn open_window() {
         mtm,
     );
     intro.setFont(Some(&theme::font(theme::Text::Footnote)));
-    intro.setTextColor(Some(&NSColor::secondaryLabelColor()));
+    intro.setTextColor(Some(&theme::secondary_text()));
     intro.setFrame(rect(m, 14.0, W - m * 2.0, 48.0));
     page.addSubview(&intro);
 
@@ -296,7 +296,7 @@ fn open_window() {
         page.addSubview(&title);
 
         let status = crate::ui::text(if login.is_some() { "" } else { "No saved login" }, theme::Text::Footnote, theme::Weight::Regular);
-        status.setTextColor(Some(&NSColor::secondaryLabelColor()));
+        status.setTextColor(Some(&theme::secondary_text()));
         status.setFrame(rect(show_x, y + 2.0, W - show_x - m, 16.0));
         status.setAlignment(objc2_app_kit::NSTextAlignment::Right);
         page.addSubview(&status);

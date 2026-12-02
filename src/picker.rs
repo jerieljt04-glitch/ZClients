@@ -204,7 +204,7 @@ pub fn build(client_name: &str) -> Retained<NSView> {
     let title = ui::text("Open a Zoho app", theme::Text::LargeTitle, theme::Weight::Bold);
     title.setAlignment(objc2_app_kit::NSTextAlignment::Center);
     let subtitle = ui::text(&format!("Opens signed in as “{client_name}”."), theme::Text::Body, theme::Weight::Regular);
-    subtitle.setTextColor(Some(&NSColor::secondaryLabelColor()));
+    subtitle.setTextColor(Some(&theme::secondary_text()));
     subtitle.setAlignment(objc2_app_kit::NSTextAlignment::Center);
 
     let field: Retained<PickerField> = {
@@ -220,12 +220,12 @@ pub fn build(client_name: &str) -> Retained<NSView> {
     unsafe { chevron.setTarget(Some(target)) };
 
     let hint = ui::text(&format!("{} Zoho apps  ·  ↑ ↓ to choose  ·  ↩ to open  ·  Esc to close", ZOHO_APPS.len()), theme::Text::Footnote, theme::Weight::Regular);
-    hint.setTextColor(Some(&NSColor::tertiaryLabelColor()));
+    hint.setTextColor(Some(&theme::tertiary_text()));
     hint.setAlignment(objc2_app_kit::NSTextAlignment::Center);
 
     let panel = NSView::initWithFrame(NSView::alloc(mtm), rect(0.0, 0.0, 400.0, 300.0));
     // Through ui's layer painter, so both colours follow light/dark.
-    ui::set_layer_color(&panel, &NSColor::controlBackgroundColor(), 12.0);
+    ui::set_layer_color(&panel, &theme::panel_background(), 12.0);
     ui::set_layer_border(&panel, &theme::separator(), 1.0);
     if let Some(layer) = panel.layer() {
         layer.setMasksToBounds(true);
@@ -409,7 +409,7 @@ fn row_view(table: &NSTableView, row: NSInteger) -> Option<Retained<NSView>> {
     match r {
         Row::Header(name) => {
             let l = ui::section_label(&name.to_uppercase());
-            l.setTextColor(Some(&NSColor::secondaryLabelColor()));
+            l.setTextColor(Some(&theme::secondary_text()));
             l.setFrame(rect(10.0, 4.0, width - 20.0, 16.0));
             v.addSubview(&l);
         }
@@ -422,14 +422,14 @@ fn row_view(table: &NSTableView, row: NSInteger) -> Option<Retained<NSView>> {
             name.setFrame(rect(44.0, 11.0, width * 0.5, 18.0));
             v.addSubview(&name);
             let cat = ui::text(a.category, theme::Text::Footnote, theme::Weight::Regular);
-            cat.setTextColor(Some(&NSColor::secondaryLabelColor()));
+            cat.setTextColor(Some(&theme::secondary_text()));
             cat.setAlignment(objc2_app_kit::NSTextAlignment::Right);
             cat.setFrame(rect(width * 0.5, 12.0, width * 0.5 - 14.0, 16.0));
             v.addSubview(&cat);
         }
         Row::Nothing => {
             let l = ui::text("No Zoho app matches — press ↩ to search or open it as an address", theme::Text::Callout, theme::Weight::Regular);
-            l.setTextColor(Some(&NSColor::secondaryLabelColor()));
+            l.setTextColor(Some(&theme::secondary_text()));
             l.setFrame(rect(12.0, 11.0, width - 24.0, 18.0));
             v.addSubview(&l);
         }

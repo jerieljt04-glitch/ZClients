@@ -9,8 +9,7 @@ use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
 use objc2::{MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{
-    NSAccessibility, NSBackingStoreType, NSButton, NSColor, NSControlStateValueOff, NSControlStateValueOn, NSPopUpButton, NSScrollView, NSTextField, NSView, NSWindow,
-    NSWindowStyleMask,
+    NSAccessibility, NSBackingStoreType, NSButton, NSControlStateValueOff, NSControlStateValueOn, NSPopUpButton, NSScrollView, NSTextField, NSView, NSWindow, NSWindowStyleMask,
 };
 use objc2_foundation::{NSObject, NSPoint, NSRect, NSSize};
 use uuid::Uuid;
@@ -238,7 +237,7 @@ impl Builder {
         card.setCornerRadius(10.0);
         card.setBorderWidth(1.0);
         card.setBorderColor(&theme::separator());
-        card.setFillColor(&NSColor::controlBackgroundColor());
+        card.setFillColor(&theme::panel_background());
         card.setAccessibilityElement(false);
         self.page.addSubview_positioned_relativeTo(&card, objc2_app_kit::NSWindowOrderingMode::Below, None);
     }
@@ -247,7 +246,7 @@ impl Builder {
         let l = NSTextField::wrappingLabelWithString(&util::ns(text), mtm());
         l.setFont(Some(&theme::font(if secondary { theme::Text::Footnote } else { theme::Text::Body })));
         if secondary {
-            l.setTextColor(Some(&NSColor::secondaryLabelColor()));
+            l.setTextColor(Some(&theme::secondary_text()));
         }
         let lines = (text.len() as f64 / 92.0).ceil().max(1.0) + text.matches('\n').count() as f64;
         let h = lines * if secondary { 15.0 } else { 17.0 } + 2.0;

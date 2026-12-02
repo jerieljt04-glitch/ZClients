@@ -217,6 +217,32 @@ pub fn secondary_text() -> Retained<NSColor> {
     NSColor::secondaryLabelColor()
 }
 
+/// Hints and placeholders, quieter than secondary text.
+pub fn tertiary_text() -> Retained<NSColor> {
+    NSColor::tertiaryLabelColor()
+}
+
+/// The user's accent colour (selection marks, drop markers, progress).
+pub fn accent() -> Retained<NSColor> {
+    NSColor::controlAccentColor()
+}
+
+/// A raised panel or card on the window background.
+pub fn panel_background() -> Retained<NSColor> {
+    NSColor::controlBackgroundColor()
+}
+
+/// The camera/microphone-in-use marks (toolbar button, tab icon).
+pub fn live_media() -> Retained<NSColor> {
+    NSColor::systemRedColor()
+}
+
+/// Initials drawn on a badge: their size follows the badge, not the text
+/// styles, so this is the one font given an exact point size.
+pub fn badge_font(size: f64, bold: bool) -> Retained<NSFont> {
+    if bold { NSFont::boldSystemFontOfSize(size) } else { NSFont::systemFontOfSize(size) }
+}
+
 pub fn separator() -> Retained<NSColor> {
     NSColor::separatorColor()
 }

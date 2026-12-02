@@ -1513,7 +1513,7 @@ pub(crate) fn section_label(s: &str) -> Retained<NSTextField> {
 /// whose size follows the badge, not the text styles.
 pub(crate) fn label(text: &str, size: f64, bold: bool) -> Retained<NSTextField> {
     let l = NSTextField::labelWithString(&util::ns(text), mtm());
-    let font = if bold { NSFont::boldSystemFontOfSize(size) } else { NSFont::systemFontOfSize(size) };
+    let font = theme::badge_font(size, bold);
     l.setFont(Some(&font));
     l.setLineBreakMode(NSLineBreakMode::ByTruncatingTail);
     l
@@ -1540,7 +1540,7 @@ pub(crate) fn sym_button_sized(name: &str, tip: &str, action: Sel, icon: theme::
     b.setShowsBorderOnlyWhileMouseInside(true);
     b.setToolTip(Some(&util::ns(tip)));
     set_ax_label(&b, tip.split(" (").next().unwrap_or(tip));
-    b.setContentTintColor(Some(&NSColor::secondaryLabelColor()));
+    b.setContentTintColor(Some(&theme::secondary_text()));
     b
 }
 
@@ -1760,7 +1760,7 @@ pub fn build() {
     sidebar.addSubview(&side);
 
     let side_title = section_label("CLIENTS");
-    side_title.setTextColor(Some(&NSColor::secondaryLabelColor()));
+    side_title.setTextColor(Some(&theme::secondary_text()));
     side.addSubview(&side_title);
     let sort_button = sym_button("arrow.up.arrow.down", "Sort clients", sel!(sortMenu:));
     side.addSubview(&sort_button);
@@ -1805,7 +1805,7 @@ pub fn build() {
 
     let count_label = text("", theme::Text::Footnote, theme::Weight::Regular);
     count_label.setFont(Some(&theme::digits(theme::Text::Footnote)));
-    count_label.setTextColor(Some(&NSColor::secondaryLabelColor()));
+    count_label.setTextColor(Some(&theme::secondary_text()));
     side.addSubview(&count_label);
     let add_button = unsafe { NSButton::buttonWithTitle_target_action(&util::ns("Add Client"), Some(&target()), Some(sel!(addClient:)), mtm) };
     add_button.setBordered(false);
@@ -1814,7 +1814,7 @@ pub fn build() {
         add_button.setImagePosition(objc2_app_kit::NSCellImagePosition::ImageLeading);
         set_ax_label(&add_button, "Add Client");
     }
-    add_button.setContentTintColor(Some(&NSColor::controlAccentColor()));
+    add_button.setContentTintColor(Some(&theme::accent()));
     side.addSubview(&add_button);
     root.addSubview(&sidebar);
 
@@ -1865,7 +1865,7 @@ pub fn build() {
     // Shown while any tab uses the camera or microphone; one click lists
     // them with Stop.
     let media_button = sym_button("video.fill", "Camera or microphone in use", sel!(mediaMenu:));
-    media_button.setContentTintColor(Some(&NSColor::systemRedColor()));
+    media_button.setContentTintColor(Some(&theme::live_media()));
     media_button.setHidden(true);
     for b in [&back, &forward, &reload, &home] {
         toolbar.addSubview(b);
@@ -1885,7 +1885,7 @@ pub fn build() {
     tab_overflow.setHidden(true);
     tabs.addSubview(&tab_overflow);
     let drop_marker = NSView::initWithFrame(NSView::alloc(mtm), rect(0.0, 0.0, 2.0, 20.0));
-    set_layer_color(&drop_marker, &NSColor::controlAccentColor(), 1.0);
+    set_layer_color(&drop_marker, &theme::accent(), 1.0);
     drop_marker.setHidden(true);
     drop_marker.setAccessibilityElement(false);
     tabs.addSubview(&drop_marker);
@@ -1908,7 +1908,7 @@ pub fn build() {
         find_field.setDelegate(Some(ProtocolObject::from_ref(&*actions())));
     }
     let find_status = text("", theme::Text::Footnote, theme::Weight::Regular);
-    find_status.setTextColor(Some(&NSColor::secondaryLabelColor()));
+    find_status.setTextColor(Some(&theme::secondary_text()));
     let find_done = unsafe { NSButton::buttonWithTitle_target_action(&util::ns("Done"), Some(&target()), Some(sel!(findDone:)), mtm) };
     find.addSubview(&find_field);
     find.addSubview(&find_status);
@@ -1917,13 +1917,13 @@ pub fn build() {
     root.addSubview(&find);
 
     let separator = NSView::initWithFrame(NSView::alloc(mtm), rect(0.0, 0.0, 10.0, 1.0));
-    set_layer_color(&separator, &NSColor::separatorColor(), 0.0);
+    set_layer_color(&separator, &theme::separator(), 0.0);
     root.addSubview(&separator);
 
     let content = NSView::initWithFrame(NSView::alloc(mtm), rect(0.0, 0.0, 800.0, 600.0));
     root.addSubview(&content);
     let progress = NSView::initWithFrame(NSView::alloc(mtm), rect(0.0, 0.0, 0.0, theme::PROGRESS_H));
-    set_layer_color(&progress, &NSColor::controlAccentColor(), 1.0);
+    set_layer_color(&progress, &theme::accent(), 1.0);
     progress.setAlphaValue(0.0);
     progress.setAccessibilityElement(false);
     root.addSubview(&progress);
@@ -2367,7 +2367,7 @@ fn refresh_tabs() {
         // colour dot, so the call is easy to find among the tabs.
         if let Some((camera, _)) = call {
             let icon = NSImageView::imageViewWithImage(&theme::symbol(if camera { "video.fill" } else { "mic.fill" }, theme::Icon::Tab).unwrap_or_default(), mtm);
-            icon.setContentTintColor(Some(&NSColor::systemRedColor()));
+            icon.setContentTintColor(Some(&theme::live_media()));
             part(&icon, "lead");
         } else {
             let dot = NSView::initWithFrame(NSView::alloc(mtm), rect(0.0, 0.0, 8.0, 8.0));
@@ -3269,7 +3269,7 @@ pub fn show_client_sheet(client: Option<Uuid>) {
         mtm,
     );
     note.setFont(Some(&theme::font(theme::Text::Footnote)));
-    note.setTextColor(Some(&NSColor::secondaryLabelColor()));
+    note.setTextColor(Some(&theme::secondary_text()));
     note.setFrame(rect(fx, 364.0, w - fx - theme::SHEET_MARGIN, 72.0));
     body.addSubview(&note);
 
