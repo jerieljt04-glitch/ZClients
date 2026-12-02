@@ -3,7 +3,6 @@
 //! Focusing the field opens the list (grouped by category). Typing filters it
 //! with the forgiving search in `apps.rs`; ↑/↓ move, ↩ opens, Esc closes.
 //! If nothing matches, ↩ hands the text to the address bar instead.
-#![allow(unused_unsafe)]
 
 use std::cell::{Cell, RefCell};
 

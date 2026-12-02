@@ -1,7 +1,6 @@
 //! The native window: sidebar of profiles, toolbar, tab strip, launcher,
 //! find bar and the add/customise sheet. Plain AppKit views with manual
 //! layout — no web view is spent on the app's own chrome.
-#![allow(unused_unsafe)]
 
 use std::cell::{Cell, OnceCell, RefCell};
 
@@ -368,7 +367,7 @@ define_class!(
         #[unsafe(method(accessibilityPerformShowMenu))]
         fn ax_show_menu(&self) -> bool {
             let menu = self.tab_menu();
-            unsafe { menu.popUpMenuPositioningItem_atLocation_inView(None, NSPoint::new(0.0, self.bounds().size.height), Some(self)) };
+            menu.popUpMenuPositioningItem_atLocation_inView(None, NSPoint::new(0.0, self.bounds().size.height), Some(self));
             true
         }
     }
@@ -590,7 +589,7 @@ define_class!(
         #[unsafe(method(downloadPage:))] fn a_download_page(&self, _s: Option<&AnyObject>) { web::download_current(); }
         #[unsafe(method(about:))]
         fn a_about(&self, _s: Option<&AnyObject>) {
-            unsafe { NSApplication::sharedApplication(mtm()).orderFrontStandardAboutPanel(None) };
+            NSApplication::sharedApplication(mtm()).orderFrontStandardAboutPanel(None);
         }
 
         #[unsafe(method(pasteAndGo:))]
@@ -616,7 +615,7 @@ define_class!(
         fn a_downloads(&self, sender: Option<&NSButton>) {
             let Some(button) = sender else { return };
             let menu = NSMenu::new(mtm());
-            unsafe { menu.setAutoenablesItems(false) };
+            menu.setAutoenablesItems(false);
             let mut any = false;
             let now = std::time::SystemTime::now();
             downloads::with_items(|items| {
@@ -662,7 +661,7 @@ define_class!(
             add_item(&menu, "Open Downloads Folder", sel!(openDownloadsFolder:), "", 0);
             add_item(&menu, "Clear Finished", sel!(clearDownloads:), "", 0);
             let at = NSPoint::new(0.0, button.bounds().size.height + 4.0);
-            unsafe { menu.popUpMenuPositioningItem_atLocation_inView(None, at, Some(button)) };
+            menu.popUpMenuPositioningItem_atLocation_inView(None, at, Some(button));
         }
 
         #[unsafe(method(noop:))] fn a_noop(&self, _s: Option<&AnyObject>) {}
@@ -707,14 +706,14 @@ define_class!(
                 let h = anchor.bounds().size.height;
                 (anchor, NSPoint::new(0.0, h + 2.0))
             }) else { return };
-            unsafe { menu.popUpMenuPositioningItem_atLocation_inView(None, at, Some(&view)) };
+            menu.popUpMenuPositioningItem_atLocation_inView(None, at, Some(&view));
         }
 
         #[unsafe(method(mediaMenu:))]
         fn a_media_menu(&self, sender: Option<&NSButton>) {
             let Some(button) = sender else { return };
             let menu = NSMenu::new(mtm());
-            unsafe { menu.setAutoenablesItems(false) };
+            menu.setAutoenablesItems(false);
             let calls = web::tabs_in_calls();
             MEDIA_TABS.with_borrow_mut(|m| *m = calls.iter().map(|(c, t, _, _)| (*c, *t)).collect());
             for (i, (client, tab, cam, mic)) in calls.iter().enumerate() {
@@ -731,7 +730,7 @@ define_class!(
             menu.addItem(&NSMenuItem::separatorItem(mtm()));
             add_item(&menu, "Privacy Settings…", sel!(settings:), "", 0);
             let at = NSPoint::new(0.0, button.bounds().size.height + 4.0);
-            unsafe { menu.popUpMenuPositioningItem_atLocation_inView(None, at, Some(button)) };
+            menu.popUpMenuPositioningItem_atLocation_inView(None, at, Some(button));
         }
 
         #[unsafe(method(mediaShow:))]
@@ -835,7 +834,7 @@ define_class!(
             let Some(button) = sender else { return };
             let menu = sort_menu();
             let at = NSPoint::new(0.0, button.bounds().size.height + 4.0);
-            unsafe { menu.popUpMenuPositioningItem_atLocation_inView(None, at, Some(button)) };
+            menu.popUpMenuPositioningItem_atLocation_inView(None, at, Some(button));
         }
 
         #[unsafe(method(setSort:))]
@@ -922,7 +921,7 @@ define_class!(
 
         #[unsafe(method(windowWillClose:))]
         fn window_will_close(&self, _n: &NSNotification) {
-            util::later(|| unsafe { NSApplication::sharedApplication(mtm()).terminate(None) });
+            util::later(|| NSApplication::sharedApplication(mtm()).terminate(None));
         }
     }
 
@@ -940,7 +939,7 @@ define_class!(
         #[unsafe(method(tableView:validateDrop:proposedRow:proposedDropOperation:))]
         fn validate_drop(&self, table: &NSTableView, _info: &ProtocolObject<dyn NSDraggingInfo>, row: NSInteger, op: NSTableViewDropOperation) -> NSDragOperation {
             if op == NSTableViewDropOperation::On {
-                unsafe { table.setDropRow_dropOperation(row, NSTableViewDropOperation::Above) };
+                table.setDropRow_dropOperation(row, NSTableViewDropOperation::Above);
             }
             // Nothing may land above the pinned Search row.
             if row < 1 { NSDragOperation::None } else { NSDragOperation::Move }
@@ -948,7 +947,7 @@ define_class!(
 
         #[unsafe(method(tableView:acceptDrop:row:dropOperation:))]
         fn accept_drop(&self, _t: &NSTableView, info: &ProtocolObject<dyn NSDraggingInfo>, row: NSInteger, _op: NSTableViewDropOperation) -> Bool {
-            let pb = unsafe { info.draggingPasteboard() };
+            let pb = info.draggingPasteboard();
             let Some(text) = pb.stringForType(&util::ns(CLIENT_DRAG_TYPE)) else { return Bool::NO };
             let Ok(id) = Uuid::parse_str(&text.to_string()) else { return Bool::NO };
             let rows = with_ui(|u| u.rows.borrow().clone()).unwrap_or_default();
@@ -3317,7 +3316,7 @@ pub fn show_client_sheet(client: Option<Uuid>) {
     SHEET.with_borrow_mut(|s| *s = Some(sheet));
     sheet_set_login_mode(mode);
     if let Some(parent) = sheet_parent() {
-        unsafe { parent.beginSheet_completionHandler(&window, None) };
+        parent.beginSheet_completionHandler(&window, None);
     }
 }
 
