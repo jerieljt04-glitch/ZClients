@@ -63,9 +63,11 @@ export function Toolbar(props: { sidebarOpen: boolean; onToggleSidebar: () => vo
   );
   const page = () => state()?.page;
 
-  // Show where the tab is unless the user is typing.
+  // Show where the tab is unless the user is typing (only when the address
+  // or the editing state really changes, not on every state update).
+  const address = createMemo(() => state()?.address ?? "");
   createEffect(() => {
-    const a = state()?.address ?? "";
+    const a = address();
     if (!editing()) setText(a);
   });
 
